@@ -2,7 +2,7 @@
 the left panel (per-sound controls), the right panel (room, reverb, echo),
 and the scene-length slider */
 
-import { $, h, S, G0, ui, colorOf, MOTIONS, PARAM_KEYS, HINT_DEFAULT } from "./state.js";
+import { $, h, S, G0, ui, colorOf, MOTIONS, PARAM_KEYS, HINT_DEFAULT, kindInfo } from "./state.js";
 import { fetchScene, requestDraw } from "./scene.js";
 import { renderLanes } from "./automation.js";
 import { openAdd, removeSource } from "./setup.js";
@@ -165,6 +165,26 @@ export function renderLeft() {
     hint: "When this sound starts, in seconds from the beginning." }));
   dim(moveRows, "this sound follows keyframes. Choose a Movement Pattern to replace them.", k => s.path && k !== "start");
   rail.append(group("Movement", moveRows, () => PARAM_KEYS.slice(0, 7).forEach(k => s[k] = s.def[k])));
+
+
+  if (s.kind === "grains") {
+    // Granular settings live on the source; their defaults come from the sound catalog.
+    const gdef = k => kindInfo("grains").defaults[k];
+    const mg = o => slider({ ...o, get: () => s[o.key], set: v => s[o.key] = v, def: () => gdef(o.key) });
+    const grainRows = [
+      mg({ key: "gms", label: "Grain Size", min: 10, max: 400, step: 5, fmt: num(0, " ms"),
+          hint: "How long each grain is. Short grains sound grainy and glittery; long grains sound smoother and more like the original." }),
+      mg({ key: "gdens", label: "Grain Density", min: 1, max: 200, step: 1, fmt: num(0, "/s"),
+          hint: "How many grains start each second. Low values sound sparse and rhythmic; high values blend into a continuous texture." }),
+      mg({ key: "gpos", label: "Source Position", min: 0, max: 1, step: 0.01, fmt: pct,
+          hint: "Where in the source sound the grains are taken from." }),
+      mg({ key: "gjit", label: "Position Scatter", min: 0, max: 0.5, step: 0.01, fmt: pct,
+          hint: "How far each grain may wander from the chosen position. More scatter sounds more blurred." }),
+      mg({ key: "gspread", label: "Pitch Spread", min: 0, max: 12, step: 0.1, fmt: num(1, " st"),
+          hint: "Each grain is shifted up or down by a random amount up to this many semitones. Larger values sound more detuned." })
+    ];
+    rail.append(group("Granular", grainRows, () => ["gms", "gdens", "gpos", "gjit", "gspread"].forEach(k => s[k] = gdef(k))));
+  }
 
   const levelRows = [
     mk({ key: "gain", label: "Volume", min: -30, max: 6, step: 0.5, fmt: db, 

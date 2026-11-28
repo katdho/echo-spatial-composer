@@ -33,7 +33,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 import numpy as np
 import pyquist as pq
-from . import sources
+from . import granular, sources
 from .automation import INTERPOLATIONS, PolarPath, Curve, KeyframePath
 from .engine import DelaySettings, Echo, ReverbSettings
 from .spatial import Flyby, Orbit, Oscillate, Propagation, Room, Spiral, Static
@@ -105,6 +105,12 @@ KINDS = [
         loop=False,
         blurb="One long note, played once. Good for a fly-by.",
         defaults=dict(motion="Flyby", x=0, y=3, radius=25, pass_time=5, send=0.3)),
+    dict(id="grains",
+        label="Granular cloud",
+        loop=True,
+        blurb="A shimmering texture made of hundreds of tiny grains of a bell chord.",
+        defaults=dict(motion="Orbit", x=0, y=0, radius=5, speed=0.04, gain=-4, send=0.6, air=1.5,
+                      gms=80, gdens=30, gpos=0.3, gjit=0.05, gspread=1.0)),
     dict(id="file",
         label="Your audio file",
         loop=True,
@@ -197,7 +203,7 @@ _cache_lock = threading.Lock()
 _uploads: dict[str, tuple[Path, str]] = {}
 _upload_dir = Path(tempfile.mkdtemp(prefix="echo_uploads_"))
 
-def make_audio(kind: str, arg: str = ""):
+def make_audio(kind: str, arg: str = "", settings: dict | None = None):
     """Load or generate a sound and return it with its display name
 
     Generated sounds are cached by sound kind and argument. Uploaded files
@@ -205,6 +211,16 @@ def make_audio(kind: str, arg: str = ""):
     fetched by ID
     """
     key = (kind, arg)
+    if kind == "grains":
+        # the grain settings shape the sound, so they are part of the cache key
+        st = settings or {}
+        gp = dict(
+            grain_ms=_num(st, "gms", 80, 10, 400),
+            density=_num(st, "gdens", 30, 1, 200),
+            position=_num(st, "gpos", 0.3, 0, 1),
+            position_jitter=_num(st, "gjit", 0.05, 0, 1),
+            pitch_spread=_num(st, "gspread", 1.0, 0, 12))
+        key = (kind, arg, tuple(sorted(gp.items())))
     with _cache_lock:
         if key in _audio_cache:
             return _audio_cache[key]
@@ -230,6 +246,10 @@ def make_audio(kind: str, arg: str = ""):
         audio = sources.pluck_line(notes, t60=1.5, damping=0.5)
     elif kind == "note":
         audio = sources.pluck_line([(0, "A3", 4)], t60=4.0)
+    elif kind == "grains":
+        chord = [(0.0, "A3", 4.0), (0.3, "E4", 4.0), (0.6, "C5", 4.0), (1.0, "G5", 4.0)]
+        bells = sources.pluck_line(chord, t60=3.5, damping=0.2, pick_position=0.1)
+        audio = granular.grain_cloud(bells, 24.0, **gp)      # 24 s so the loop is not obvious
     elif kind == "file":
         if arg not in _uploads:
             raise ValueError("That uploaded file is no longer available. Upload it again.")
@@ -378,7 +398,7 @@ def build_echo(state: dict) -> tuple[Echo, float]:
 
     for settings in state.get("sources", [])[:MAX_SOURCES]:
         kind = settings.get("kind", "")
-        audio, _ = make_audio(kind, str(settings.get("arg", "")))
+        audio, _ = make_audio(kind, str(settings.get("arg", "")), settings)
         engine.add_source(
             audio,
             name=str(settings.get("name", kind))[:60],

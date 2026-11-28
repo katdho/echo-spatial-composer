@@ -1,4 +1,3 @@
-
 """tests.py: sanity checks for ECHO. Run: python src/tests.py
 
 Each test either checks a fast block-based routine against the course notes'
@@ -478,6 +477,77 @@ def test_web_automation_json():
     assert (m.x, m.y) == (1, 2)
     assert webui.build_source_automation({"automation": {"gain": [[0, "x"]], "send": None}}) == {}
     assert webui.build_scene_automation({"automation": 7}) == {}
+
+
+# ---------------------------------------------------------------- granular synthesis
+def _tone(f, seconds=2.0):
+    return np.sin(2*np.pi*f*np.arange(int(seconds*f_s))/f_s)
+
+
+def test_granular_rate_and_pitch():
+    """rate=1 keeps the source pitch and rate=2 moves it up an octave (grains blur the peak by ~1/grain)"""
+    from echo.granular import granulate
+    one = granulate(_tone(440), 2.0, grain_ms=100, density=60, rate=1.0, position_jitter=0.0)
+    two = granulate(_tone(440), 2.0, grain_ms=100, density=60, rate=2.0, position_jitter=0.0)
+    assert abs(dominant_freq(one) - 440) < 15, dominant_freq(one)
+    assert abs(dominant_freq(two) - 880) < 30, dominant_freq(two)
+
+
+def test_granular_position_follows_time():
+    """Position can be a function of time: a sweep from a 300 Hz region to a 1200 Hz region is audible"""
+    from echo.granular import granulate
+    x = np.concatenate([_tone(300, 1.0), _tone(1200, 1.0)])
+    y = granulate(x, 2.0, grain_ms=40, density=80, position=Curve([(0, 0.1), (2, 0.9)]), position_jitter=0.0)
+    assert dominant_freq(y[:f_s//2]) < 600 < dominant_freq(y[-f_s//2:])
+
+
+def test_granular_level_and_repeatability():
+    """Density changes the texture, not the loudness; the same seed gives the same output"""
+    from echo.granular import granulate
+    x = rng.uniform(-1, 1, 2*f_s)
+    sparse = granulate(x, 3.0, grain_ms=50, density=20, scatter="regular")
+    dense = granulate(x, 3.0, grain_ms=50, density=200, scatter="regular")
+    r = np.sqrt(np.mean(dense**2))/np.sqrt(np.mean(sparse**2))
+    assert 0.3 < r < 3.0, r
+    a = granulate(x, 1.0, seed=3, pitch_spread=2.0)
+    assert np.array_equal(a, granulate(x, 1.0, seed=3, pitch_spread=2.0))
+    assert not np.array_equal(a, granulate(x, 1.0, seed=4, pitch_spread=2.0))
+    for bad in (dict(seconds=0), dict(seconds=1.0, scatter="grid")):
+        try:
+            granulate(x, **bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"expected ValueError for {bad}")
+
+
+def test_granular_pitch_set():
+    """With pitches=[0, 12] every grain is the original or an octave up, so nothing lands in between"""
+    from echo.granular import granulate
+    y = granulate(_tone(440), 4.0, grain_ms=100, density=60, pitches=[0, 12], position_jitter=0.0, seed=2)
+    X = np.abs(np.fft.rfft(y*np.hanning(len(y))))
+    f = np.fft.rfftfreq(len(y), 1/f_s)
+    band = lambda lo, hi: X[(f >= lo) & (f < hi)].max()
+    assert band(400, 480) > 4*band(560, 760) and band(820, 940) > 4*band(560, 760)
+
+
+def test_granular_source_in_echo_and_panel():
+    """A grain cloud works as an ECHO source (library) and as a control-panel sound (backend)"""
+    from echo import grain_cloud, webui
+    cloud = grain_cloud(sources.pluck_line([(0, "A3", 2.0)], t60=2.0), 3.0, density=40)
+    e = Echo()
+    e.add_source(cloud, "cloud")
+    out = e.render(3.0)
+    assert out.samples.shape[1] == 2 and out.peak_amplitude > 0.1
+
+    st = {"length": 3, "reverb": {"t60": 0.5},
+          "sources": [{"id": "g", "kind": "grains", "motion": "Orbit", "gms": 30, "gdens": 100, "gpos": 0.5}]}
+    e2, length = webui.build_echo(st)
+    out2 = e2.render(length)
+    assert out2.samples.shape[1] == 2 and out2.peak_amplitude > 0.1
+    # different grain settings give a different (cached separately) sound
+    a1, _ = webui.make_audio("grains", "", {"gdens": 10})
+    a2, _ = webui.make_audio("grains", "", {"gdens": 150})
+    assert not np.array_equal(a1.samples, a2.samples)
 
 
 if __name__ == "__main__":
