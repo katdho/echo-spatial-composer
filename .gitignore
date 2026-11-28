@@ -1,5 +1,6 @@
 # Raw video editing files
 demo-video-parts/
+compositions/
 
 # Python
 __pycache__/

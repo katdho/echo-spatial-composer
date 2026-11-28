@@ -1,17 +1,26 @@
 """composition.py: renders composition.wav for the Final Composition Project
 
-    python composition.py                       # synthetic sources only
-    python composition.py --source my_sound.wav # granulate your own recording (<5 s samples
-                                                # must be cited in COMPOSITION.md)
-Writes composition.wav next to this file and prints a check against the submission rules.
+    python composition.py                        # render composition.wav
+    python composition.py --source my_sound.wav  # use a recording for the bridge's granular cloud
 
-Everything is in A minor pentatonic (A C D E G), so any combination of layers is consonant.
-Form (about 76 s + reverb tail):
-    0-14 s    A  a sub-bass swell and a granular cloud fade in far away
-    14-36 s   B  plucked arpeggio fades in and orbits; the cloud drifts closer
-    36-52 s   C  a second, higher arpeggio joins (twice as slow, on the same grid)
-    52-66 s   D  flyby marks the peak; cloud is densest
-    66-76 s   E  everything fades into reverb
+An original fantasy / anime-opening style piece: a memorable lead melody, driving drums and
+bass, a string pad, a harp arpeggio, a build into a key change, and ECHO placing every layer
+in space. 150 BPM, A minor, lifting up a whole step to B minor for the last chorus.
+
+Form (4/4, 1 bar = 1.6 s, 44 bars = 70.4 s plus the reverb tail):
+    bars  0- 3  intro     harp arpeggio + pad, noise riser, snare roll
+    bars  4-11  verse     lead melody, bass, light drums
+    bars 12-19  chorus    full drums, driving bass, 16th-note harp, big lead melody
+    bars 20-23  bridge    drums drop out, granular cloud + riser build
+    bars 24-31  chorus    same melody, up a whole step (B minor)
+    bars 32-39  chorus    adds an octave lead and a counter-harp
+    bars 40-43  outro     final chord, long lead note
+
+How the pieces are made (for COMPOSITION.md):
+    instruments.py   additive synth lead / pad / bass, drum synthesis, filter-sweep riser
+    echo/            ECHO: spatialization, room, reverb, delay, automation, granular synthesis
+    sources.pluck_line   Karplus-Strong harp (a pq.Score of notes)
+    every stem below is rendered with pq.Score(...).render(instrument)
 """
 
 import argparse
@@ -20,142 +29,270 @@ from pathlib import Path
 import numpy as np
 import pyquist as pq
 
+import instruments as ins
+print("Imported instruments from:", ins.__file__)
+print("Available functions:", [x for x in dir(ins) if not x.startswith("_")])
 from echo import (Curve, DelaySettings, Echo, Flyby, Orbit, PolarPath, Propagation, ReverbSettings,
                   Room, Static, dsp, grain_cloud, sources)
 
 HERE = Path(__file__).parent
 FS = 44100
-LENGTH = 76.0          # seconds of "main" scene; the reverb tail is added on top
-
-LOW = ["A3", "C4", "D4", "E4", "G4", "A4"]       # A minor pentatonic, two registers
-HIGH = ["E4", "G4", "A4", "C5", "D5", "E5"]
-
-
-# ---------------------------------------------------------------------------
-# Musical material (this is where your scheduler / Markov chain goes)
-# ---------------------------------------------------------------------------
-
-def phrase(start, end, step, scale, motif, rest_prob=0.2, hold=1.6, seed=0):
-    """[(onset_s, pitch, duration_s), ...]: a repeating motif (indices into `scale`) that
-    changes a little each time round and leaves occasional rests.
-
-    TODO(scheduler): generate these note lists with your pq.Score scheduler or a Markov chain.
-    sources.pluck_line() turns the tuples into a pq.Score and renders them.
-    """
-    rng = np.random.default_rng(seed)
-    m, notes, t, k = list(motif), [], start, 0
-    while t < end:
-        if k > 0 and k % len(m) == 0 and rng.random() < 0.5:        # vary the motif
-            j = int(rng.integers(len(m)))
-            m[j] = int(np.clip(m[j] + rng.choice([-1, 1]), 0, len(scale) - 1))
-        if rng.random() >= rest_prob:
-            notes.append((t - start, scale[m[k % len(m)]], hold))
-        t += step
-        k += 1
-    return notes
+BPM = 150
+BEAT = 60.0 / BPM
+BAR = 4 * BEAT
 
 
 # ---------------------------------------------------------------------------
-# Sounds
+# Harmony and melody (MIDI numbers; 69 = A4). All melodies are written in A minor
+# and transposed per section.
 # ---------------------------------------------------------------------------
 
-def mellow(audio, fc=3000.0, passes=2):
-    """Darken a sound with a low-pass (12 dB/oct for passes=2). Karplus-Strong notes start from
-    white noise, so they are very bright; this keeps them from sounding harsh or hissy"""
-    y = np.asarray(audio.as_mono().samples[:, 0], dtype=np.float64)
-    a = dsp.cutoff_to_alpha(fc, FS)
-    for _ in range(passes):
-        y = dsp.one_pole(y, a)
-    return pq.Audio(y.astype(np.float32), FS)
+CHORDS = {"Am": (9, 3), "F": (5, 4), "C": (0, 4), "G": (7, 4), "E": (4, 4)}   # root pitch class, third
+
+PROG = {
+    "intro":   ["Am", "F", "C", "G"],
+    "verse":   ["Am", "Am", "F", "F", "C", "G", "Am", "E"],
+    "chorus":  ["F", "G", "Am", "C", "F", "G", "Am", "E"],
+    "bridge":  ["F", "G", "F", "E"],
+    "outro":   ["Am", "Am", "Am", "Am"],
+}
+# (name, first bar, key shift in semitones)
+SECTIONS = [("intro", 0, 0), ("verse", 4, 0), ("chorus", 12, 0), ("bridge", 20, 0),
+            ("chorus", 24, 2), ("chorus", 32, 2), ("outro", 40, 2)]
+N_BARS = 44
+
+# (beat in section, midi pitch, length in beats)
+MEL = {
+    "verse": [(0, 69, 2), (2, 72, 1), (3, 71, 1),   (4, 69, 1), (5, 76, 2), (7, 74, 1),
+              (8, 72, 2), (10, 69, 1), (11, 72, 1), (12, 74, 1), (13, 72, 1), (14, 69, 2),
+              (16, 67, 1), (17, 72, 1), (18, 76, 2), (20, 74, 1.5), (21.5, 71, .5), (22, 67, 1), (23, 71, 1),
+              (24, 72, 1), (25, 76, 1), (26, 74, 1), (27, 72, 1), (28, 71, 2), (30, 68, 1), (31, 71, 1)],
+    "chorus": [(0, 72, 1.5), (1.5, 72, .5), (2, 69, 1), (3, 72, 1),
+               (4, 74, 1.5), (5.5, 74, .5), (6, 71, 1), (7, 74, 1),
+               (8, 76, 2), (10, 74, .5), (10.5, 72, .5), (11, 74, 1),
+               (12, 76, 1), (13, 79, 2), (15, 76, 1),
+               (16, 81, 1.5), (17.5, 81, .5), (18, 77, 1), (19, 81, 1),
+               (20, 79, 1.5), (21.5, 79, .5), (22, 74, 1), (23, 79, 1),
+               (24, 76, 1), (25, 74, .5), (25.5, 72, .5), (26, 69, 1), (27, 72, 1),
+               (28, 71, 1.5), (29.5, 68, .5), (30, 71, 2)],
+    "bridge": [(0, 72, 4), (4, 74, 4), (8, 77, 4), (12, 76, 4)],
+    "outro": [(0, 81, 14)],
+}
+
+ARP_8 = [0, 1, 2, 3, 2, 1, 2, 1]
+ARP_16 = [0, 1, 2, 3, 2, 1, 2, 3, 0, 1, 2, 3, 2, 1, 2, 1]
 
 
-def sub_bass(notes):
-    """Additive sub-bass: a sine plus two quiet harmonics, with a slow attack and release.
-    notes = [(onset_s, pitch, duration_s), ...], rendered through a pq.Score"""
-    def inst(pitch, duration):
-        if isinstance(pitch, str):
-            pitch = pq.helper.pitch_name_to_pitch(pitch)
-        f0 = float(pq.helper.pitch_to_frequency(pitch))
-        t = np.arange(int(duration * FS)) / FS
-        y = sum(a * np.sin(2 * np.pi * f0 * h * t) for h, a in ((1, 1.0), (2, 0.35), (3, 0.12)))
-        atk, rel = min(1.0, duration / 3), min(1.5, duration / 3)
-        env = np.minimum(1.0, t / atk) * np.minimum(1.0, (duration - t) / rel)
-        return pq.Audio((y * env).astype(np.float32), FS)
-    score = pq.Score([(t, {"pitch": p, "duration": d}) for t, p, d in notes])
-    return score.render(inst)
+def chord_at(name, shift):
+    pc, third = CHORDS[name]
+    return (pc + shift) % 12, third
 
 
-def make_cloud_source(path):
-    """Material for the granular cloud: your recording, or a synthetic A minor bell chord"""
+def bass_root(pc):
+    return 40 + ((pc - 40) % 12)
+
+
+def chord_tones(pc, third, low):
+    """Four chord tones (root, third, fifth, octave) starting at the first root at or above `low`"""
+    b = low + ((pc - low) % 12)
+    return [b, b + third, b + 7, b + 12]
+
+
+# ---------------------------------------------------------------------------
+# The score: build lists of timed events for each layer.
+# Arpeggios are derived from the chord progression (algorithmic composition).
+# ---------------------------------------------------------------------------
+
+def build_events():
+    ev = dict(lead=[], lead2=[], pad=[], bass=[], drums=[], arp_a=[], arp_b=[])
+    snare_seed = 0
+
+    def fill(t0, nbeats=4):
+        nonlocal snare_seed
+        steps = int(nbeats * 4)
+        for k in range(steps):
+            ev["drums"].append((t0 + k * BEAT / 4, dict(kind="snare", vel=0.25 + 0.75 * k / (steps - 1), seed=snare_seed)))
+            snare_seed += 1
+
+    for name, first, shift in SECTIONS:
+        prog = PROG[name]
+        big = name == "chorus"
+        is_third_chorus = first == 32
+        t_sec = first * BAR
+
+        # --- lead melody
+        for b, m, d in MEL.get(name, []):
+            if name == "intro":
+                continue
+            t = t_sec + b * BEAT
+            dur = d * BEAT * (0.97 if name != "outro" else 1.0)
+            ev["lead"].append((t, dict(midi=m + shift, dur=dur)))
+            if is_third_chorus:
+                ev["lead2"].append((t, dict(midi=m + shift + 12, dur=dur)))
+
+        for i, chord in enumerate(prog):
+            bar = first + i
+            t0 = bar * BAR
+            pc, third = chord_at(chord, shift)
+            last = i == len(prog) - 1
+
+            # --- pad: one chord per bar, overlapping so there are no gaps
+            ev["pad"].append((t0, dict(midis=chord_tones(pc, third, 55), dur=BAR + 0.5)))
+
+            # --- bass
+            root = bass_root(pc)
+            if name == "verse":
+                for q in range(4):
+                    ev["bass"].append((t0 + q * BEAT, dict(midi=root, dur=BEAT * 0.9)))
+            elif big:
+                for k, off in enumerate([0, 0, 12, 0, 0, 0, 12, 0]):
+                    ev["bass"].append((t0 + k * BEAT / 2, dict(midi=root + off, dur=BEAT * 0.45)))
+            elif name == "bridge":
+                ev["bass"].append((t0, dict(midi=root, dur=BAR * 0.98)))
+            elif name == "outro" and i == 0:
+                ev["bass"].append((t0, dict(midi=root, dur=4 * BAR * 0.98)))
+
+            # --- drums
+            if name == "intro":
+                if last:
+                    fill(t0)
+            elif name == "verse":
+                if last:
+                    fill(t0)
+                else:
+                    for b in (0, 2):
+                        ev["drums"].append((t0 + b * BEAT, dict(kind="kick", vel=0.9)))
+                    for b in (1, 3):
+                        ev["drums"].append((t0 + b * BEAT, dict(kind="snare", vel=0.65, seed=snare_seed)))
+                        snare_seed += 1
+                    for b in range(4):
+                        ev["drums"].append((t0 + b * BEAT, dict(kind="hat", vel=0.5, seed=bar * 4 + b)))
+            elif big:
+                for b in (0, 1.5, 2, 3.5):
+                    ev["drums"].append((t0 + b * BEAT, dict(kind="kick", vel=1.0)))
+                for b in (1, 3):
+                    ev["drums"].append((t0 + b * BEAT, dict(kind="snare", vel=0.9, seed=snare_seed)))
+                    snare_seed += 1
+                for k in range(8):
+                    b = k * 0.5
+                    kind = "open" if b == 3.5 else "hat"
+                    ev["drums"].append((t0 + b * BEAT, dict(kind=kind, vel=0.6, seed=bar * 8 + k)))
+            elif name == "bridge":
+                if last:
+                    fill(t0)
+                else:
+                    ev["drums"].append((t0, dict(kind="kick", vel=0.7)))
+            elif name == "outro" and i == 0:
+                ev["drums"].append((t0, dict(kind="kick", vel=1.0)))
+            # crash on the downbeat of every new section
+            if i == 0 and name != "intro" and name != "bridge":
+                ev["drums"].append((t0, dict(kind="crash", vel=1.0)))
+
+            # --- harp arpeggios, derived from the chord
+            if name != "outro":
+                pattern, step = (ARP_16, BEAT / 4) if big else (ARP_8, BEAT / 2)
+                tones = chord_tones(pc, third, 65)
+                for k, idx in enumerate(pattern):
+                    ev["arp_a"].append((t0 + k * step, tones[idx], 0.9))
+                if is_third_chorus:
+                    low = chord_tones(pc, third, 53)
+                    for k, idx in enumerate(ARP_8):
+                        ev["arp_b"].append((t0 + k * BEAT / 2 + BEAT / 4, low[3 - idx], 1.2))
+    return ev
+
+
+# ---------------------------------------------------------------------------
+# Rendering the stems with pq.Score
+# ---------------------------------------------------------------------------
+
+def _audio(y):
+    return pq.Audio(np.asarray(y, dtype=np.float32), FS)
+
+
+def render_stem(events, inst):
+    return pq.Score(sorted(events, key=lambda e: e[0])).render(inst)
+
+
+def pluck_stem(notes, t60, damping, fc):
+    """Karplus-Strong harp rendered by sources.pluck_line (a pq.Score), then darkened a little"""
+    a = sources.pluck_line(sorted(notes), t60=t60, damping=damping, pick_position=0.15)
+    y = np.asarray(a.as_mono().samples[:, 0], dtype=np.float64)
+    al = dsp.cutoff_to_alpha(fc, FS)
+    return _audio(dsp.one_pole(dsp.one_pole(y, al), al))
+
+
+def cloud_source(path):
+    """Material for the bridge's granular cloud: your recording, or an F major-7 string chord"""
     if path:
         return pq.Audio.from_file(str(path))
-    chord = [(0.0, "A3", 5.0), (0.25, "E4", 5.0), (0.5, "A4", 5.0), (0.75, "C5", 5.0)]
-    return mellow(sources.pluck_line(chord, t60=4.0, damping=0.4, pick_position=0.1), 3000)
+    return _audio(ins.pad_chord([53, 57, 60, 64], 5.0, fc=2600.0))
 
 
 # ---------------------------------------------------------------------------
-# The scene
+# The scene: ECHO places each stem in the room
 # ---------------------------------------------------------------------------
 
 def build_scene(source_path=None):
+    ev = build_events()
     e = Echo(fs=FS)
-    e.room = Room(width=18, depth=14, absorption=0.3)
-    e.reverb = ReverbSettings(kind="fdn", t60=4.5, damping=0.4, level_db=-8.0)
-    e.delay = DelaySettings(enabled=True, time=0.45, feedback=0.3, level_db=-14.0)
-    e.automation = {"delay_feedback": Curve([(0, 0.25), (56, 0.25), (70, 0.55)], "smoothstep")}
-    steady = Propagation(doppler=0.3, air_absorption=2.0)    # little pitch bend: keeps it in tune
+    e.room = Room(width=20, depth=16, absorption=0.3)
+    e.reverb = ReverbSettings(kind="fdn", t60=3.2, damping=0.35, level_db=-9.0)
+    e.delay = DelaySettings(enabled=True, time=0.75 * BEAT, feedback=0.3, level_db=-16.0)   # dotted eighth
+    still = Propagation(doppler=0.0, air_absorption=0.5)
+    gentle = Propagation(doppler=0.2, air_absorption=1.5)
 
-    # A-E: sub-bass (additive) on A and E, dead centre, almost no reverb
-    bass = sub_bass([(0, "A1", 24), (24, "E2", 24), (48, "A1", 28)])
-    e.add_source(bass, "sub bass", motion=Static(0, 3.0), loop=False, send=0.1,
-                 automation={"gain_db": Curve([(0, -40), (10, -9), (66, -9), (76, -30)], "smoothstep")})
+    stems = dict(
+        lead=render_stem(ev["lead"], lambda midi, dur: _audio(ins.lead(midi, dur))),
+        lead2=render_stem(ev["lead2"], lambda midi, dur: _audio(ins.lead(midi, dur))),
+        pad=render_stem(ev["pad"], lambda midis, dur: _audio(ins.pad_chord(midis, dur))),
+        bass=render_stem(ev["bass"], lambda midi, dur: _audio(ins.bass_note(midi, dur))),
+        drums=render_stem(ev["drums"], lambda kind, vel, seed=0: _audio(ins.drum_hit(kind, vel, seed))),
+        arp_a=pluck_stem(ev["arp_a"], t60=1.5, damping=0.4, fc=5000.0),
+        arp_b=pluck_stem(ev["arp_b"], t60=2.0, damping=0.5, fc=3500.0),
+    )
 
-    # A-E: soft Karplus-Strong drone an octave up
-    drone = mellow(sources.pluck_line([(0, "A2", 24), (24, "E3", 24), (48, "A2", 28)],
-                                      t60=20.0, damping=0.5), 1200)
-    e.add_source(drone, "drone", motion=Static(0, 5.0), loop=False, gain_db=-12, send=0.6)
+    # Centre-front layers carry the tune: lead, drums, bass stay put so they stand out.
+    e.add_source(stems["lead"], "lead", motion=Static(0, 2.5), loop=False, gain_db=-1, send=0.2, prop=still)
+    e.add_source(stems["lead2"], "octave lead", motion=Orbit(radius=3, speed=0.03), loop=False,
+                 gain_db=-9, send=0.35, prop=gentle)
+    e.add_source(stems["drums"], "drums", motion=Static(0, 2.0), loop=False, gain_db=-3, send=0.08, prop=still)
+    e.add_source(stems["bass"], "bass", motion=Static(0, 1.5), loop=False, gain_db=-4, send=0.03, prop=still)
+    # The surrounding layers move: strings drift slowly, the harps circle in opposite directions.
+    e.add_source(stems["pad"], "strings", motion=Orbit(radius=7, speed=0.02), loop=False, gain_db=-10,
+                 send=0.6, prop=gentle)
+    e.add_source(stems["arp_a"], "harp", motion=Orbit(radius=4.5, speed=0.07), loop=False, gain_db=-8,
+                 send=0.45, prop=gentle)
+    e.add_source(stems["arp_b"], "counter harp", motion=Orbit(radius=5.5, speed=-0.06, phase=3.14),
+                 loop=False, gain_db=-9, send=0.5, prop=gentle)
 
-    # A-E: granular cloud. Grains only play A, an octave down, or an octave up, so it stays in key.
+    # Bridge: a granular cloud of strings swirls in toward the listener, with a noise riser.
+    t_b, n_b = 20 * BAR, 4 * BAR
     cloud = grain_cloud(
-        make_cloud_source(source_path), LENGTH, fs=FS,
-        grain_ms=Curve([(0, 140), (30, 70), (58, 50), (76, 110)], "smoothstep"),
-        density=Curve([(0, 8), (30, 35), (58, 60), (76, 8)], "smoothstep"),
-        position=Curve([(0, 0.05), (76, 0.7)]),
-        position_jitter=0.03, pitch_spread=0.1, pitches=[-12, 0, 0, 12],
-        reverse_prob=0.1, seed=7)
-    e.add_source(cloud, "cloud", loop=False, send=0.8, prop=steady,
-                 motion=PolarPath(distance=Curve([(0, 14), (30, 8), (58, 5), (76, 14)], "smoothstep"),
-                                  azimuth=Curve([(0, 270), (76, 630)])),
-                 automation={"gain_db": Curve([(0, -34), (16, -14), (60, -12), (76, -34)], "smoothstep")})
-
-    # B-E: arpeggio, fades in over 10 s, orbits counter-clockwise
-    arp_a = phrase(14, 66, 0.3, LOW, [0, 2, 3, 5, 3, 2, 4, 3], seed=1)
-    e.add_source(mellow(sources.pluck_line(arp_a, t60=2.0, damping=0.5, pick_position=0.2), 3000),
-                 "arp A", motion=Orbit(radius=4, speed=0.06), start=14.0, loop=False, send=0.4, prop=steady,
-                 automation={"gain_db": Curve([(14, -30), (24, -8), (52, -8), (66, -30)], "smoothstep")})
-
-    # C-E: higher, half as fast (same grid as arp A), orbits the other way
-    arp_b = phrase(36, 68, 0.6, HIGH, [5, 3, 4, 2, 3, 1, 2, 0], rest_prob=0.25, hold=2.0, seed=2)
-    e.add_source(mellow(sources.pluck_line(arp_b, t60=3.0, damping=0.5), 3500),
-                 "arp B", motion=Orbit(radius=5, speed=-0.045, phase=3.14), start=36.0, loop=False,
-                 send=0.5, prop=steady,
-                 automation={"gain_db": Curve([(36, -34), (46, -10), (60, -10), (68, -34)], "smoothstep")})
-
-    # D: flyby marks the peak (full Doppler is the point here)
-    fly = mellow(sources.pluck_line([(0, "A4", 5)], t60=5.0, damping=0.4), 3500)
-    e.add_source(fly, "flyby", motion=Flyby(-25, 3, 25, 3, duration=6.0, start=52.0), start=52.0,
-                 loop=False, gain_db=-4, send=0.3)
+        cloud_source(source_path), n_b, fs=FS,
+        grain_ms=Curve([(0, 140), (n_b, 40)], "smoothstep"),
+        density=Curve([(0, 8), (n_b, 90)], "smoothstep"),
+        position=Curve([(0, 0.1), (n_b, 0.8)]),
+        position_jitter=0.03, pitch_spread=0.08, pitches=[-12, 0, 0, 12], reverse_prob=0.15, seed=7)
+    e.add_source(cloud, "granular cloud", start=t_b, loop=False, send=0.8, prop=gentle,
+                 motion=PolarPath(distance=Curve([(t_b, 14), (t_b + n_b, 3)], "smoothstep"),
+                                  azimuth=Curve([(t_b, 270), (t_b + n_b, 630)])),
+                 automation={"gain_db": Curve([(t_b, -22), (t_b + n_b, -8)], "smoothstep")})
+    for name, start, secs in (("riser (intro)", 2 * BAR, 2 * BAR), ("riser (bridge)", t_b, n_b)):
+        e.add_source(_audio(ins.riser(secs)), name, start=start, loop=False, gain_db=-9, send=0.3,
+                     motion=Flyby(-30, 3, 30, 3, duration=secs, start=start))
     return e
 
 
 def finish(audio):
-    """Final polish: gentle 7 kHz low-pass, fade in/out, normalize to -1 dBFS"""
+    """Final polish: soft clipping for punch, gentle 12 kHz low-pass, fades, normalize to -1 dBFS"""
     y = np.asarray(audio.samples, dtype=np.float64)
-    a = dsp.cutoff_to_alpha(7000.0, FS)
+    y = y / (np.max(np.abs(y)) + 1e-12)
+    y = np.tanh(2.0 * y) / np.tanh(2.0)                      # soft clip: tames drum peaks, raises loudness
+    a = dsp.cutoff_to_alpha(12000.0, FS)
     for c in range(y.shape[1]):
         for _ in range(2):
             y[:, c] = dsp.one_pole(y[:, c], a)
-    fin, fout = int(1.0 * FS), int(4.0 * FS)
+    fin, fout = int(0.05 * FS), int(3.0 * FS)
     y[:fin] *= np.linspace(0, 1, fin)[:, None]
     y[-fout:] *= np.linspace(1, 0, fout)[:, None]
     return pq.Audio(y.astype(np.float32), FS).normalize(peak_dbfs=-1.0, in_place=False)
@@ -192,12 +329,12 @@ def check_submission(path):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--source", default=None, help="audio file to granulate")
-    ap.add_argument("--out", default=str(HERE/"renders"/"composition.wav"))
+    ap.add_argument("--source", default=None, help="audio file for the bridge's granular cloud")
+    ap.add_argument("--out", default=str(HERE / "composition.wav"))
     args = ap.parse_args()
 
     e = build_scene(args.source)
-    audio = finish(e.render(LENGTH))
+    audio = finish(e.render(N_BARS * BAR))
     audio.write(args.out)
     print(f"wrote {args.out}")
     check_submission(args.out)
