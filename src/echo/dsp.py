@@ -7,7 +7,8 @@ and reverberation
 Contents:
   fractional_delay   time-varying, non-integer delay (gives ITD and Doppler)
   feedback_delay, delay, allpass, one_pole   basic delay/filter blocks
-  pluck              Karplus-Strong plucked string (physical model)
+  pluck              Karplus-Strong plucked string (physical model, sub-sample tuned)
+  soft_clip          tanh saturation for gentle limiting
   ping_pong          stereo cross-feedback echo
   schroeder_reverb, fdn_reverb   the two reverb algorithms
   unit_energy        calibrates reverb level so "level" means the same at any decay time
@@ -137,9 +138,27 @@ def wet_ratio(db: float) -> float:
 # --------------------------------------------------------------------------- #
 
 
+def _catmull_rom_read(y: np.ndarray, ratio: float, n_out: int) -> np.ndarray:
+    """Read `y` at positions k*ratio (k = 0..n_out-1) with cubic interpolation
+
+    `ratio` > 1 plays the signal faster (higher pitch). Used to trim a
+    string's pitch by a fraction of a sample period; samples outside `y` are 0
+    """
+    p = np.arange(n_out)*ratio
+    i = np.floor(p).astype(np.int64)
+    a = p-i
+    yp = np.concatenate([[0.0], y, np.zeros(4)])    # yp[j+1] = y[j]
+    need = int(i.max())+4
+    if need >= len(yp):
+        yp = np.concatenate([yp, np.zeros(need-len(yp)+1)])
+    p0, p1, p2, p3 = yp[i], yp[i+1], yp[i+2], yp[i+3]
+    return 0.5*(2*p1 + (p2-p0)*a + (2*p0-5*p1+4*p2-p3)*a**2 + (3*p1-p0-3*p2+p3)*a**3)
+
+
 def pluck(f0: float, duration: float, fs: int = 44100, t60: float | None = None,
           damping: float = 0.5, pick_position: float = 0.0,
-          rng: np.random.Generator | None = None) -> np.ndarray:
+          rng: np.random.Generator | None = None, tune: bool = True,
+          release: float = 0.0) -> np.ndarray:
     """Synthesize a plucked string using the Karplus-Strong algorithm
 
     Excites a feedback delay line w/ a short burst of noise. The delay
@@ -153,14 +172,21 @@ def pluck(f0: float, duration: float, fs: int = 44100, t60: float | None = None,
     damping), and `pick_position` in (0, 1) removes the comb of harmonics
     that a pluck at that fraction of the string would not excite (0 = off).
 
-    The loop delay is M+d samples, so M = round(fs/f0-d) keeps it in tune
+    The loop delay is M+d samples. M must be an integer, so the string alone
+    can miss f0 by up to half a sample of period: 25 cents at 1.3 kHz. With
+    `tune=True` (default) the note is generated at the loop's exact pitch
+    fs/(M+d) and then read back at the ratio f0*(M+d)/fs with cubic
+    interpolation, which lands it on f0 to well under a cent. `release` (s)
+    fades the last part of the note, for notes cut short by the score
     """
     rng = rng or np.random.default_rng()
     t60 = duration if t60 is None else t60
     d = float(np.clip(damping, 0.0, 0.5))
     M = max(2, int(round(fs / f0-d)))
-    g = 10.0 ** (-3.0*M / (fs*t60))
-    N = int(duration*fs)
+    ratio = f0*(M+d)/fs if tune else 1.0            # raw samples read per output sample
+    N_out = int(duration*fs)
+    N = int(np.ceil(N_out*ratio))+4 if tune else N_out
+    g = 10.0 ** (-3.0*M / (fs*t60*ratio))
     exc = rng.uniform(-1.0, 1.0, M)
     exc -= exc.mean()               
     if pick_position > 0.0:
@@ -174,8 +200,19 @@ def pluck(f0: float, duration: float, fs: int = 44100, t60: float | None = None,
         i0, i1 = M + 1 + s, M + 1 + e
         buf[i0:i1] = x[i0:i1] + g*((1-d)*buf[i0-M:i1-M] + d*buf[i0-M-1:i1-M-1])
     y = buf[M + 1:]
+    if tune:
+        y = _catmull_rom_read(y, ratio, N_out)
+    n_rel = min(int(release*fs), len(y))
+    if n_rel > 1:
+        y = y.copy()
+        y[-n_rel:] *= np.linspace(1.0, 0.0, n_rel)
     peak = np.max(np.abs(y)) or 1.0
     return y / peak
+
+
+def soft_clip(x: np.ndarray, drive: float = 2.0) -> np.ndarray:
+    """tanh saturation normalized so a full-scale input stays full scale"""
+    return np.tanh(drive*np.asarray(x, dtype=np.float64)) / np.tanh(drive)
 
 
 # --------------------------------------------------------------------------- #

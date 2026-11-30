@@ -17,7 +17,7 @@ import { fetchScene, requestDraw } from "./scene.js";
 import { doRender, togglePlay, resetAudio, updatePlayer } from "./audio.js";
 import { go, renderSetup, renderPresetCards } from "./setup.js";
 
-/* ------------------------------------------------------------------ navigation buttons */
+// NAVIGATION BUTTONS
 document.querySelectorAll("#steps button").forEach(b => b.addEventListener("click", () => {
   const i = +b.dataset.step;
   if (i < 2) go(i);
@@ -30,7 +30,7 @@ $("#btn-build").addEventListener("click", () => {
   go(1);
 });
 
-/* ------------------------------------------------------------------ reset */
+// RESET
 $("#btn-reset").addEventListener("click", () => {
   if (ui.view === 0) return;
   S.length = G0.length;
@@ -75,7 +75,7 @@ $("#btn-start-over").addEventListener("click", e => {
   say("");
 });
 
-/* ------------------------------------------------------------------ initialize */
+// INITIALIZE
 (async function () {
   try {
     ui.catalog = await (await fetch("/api/catalog")).json();

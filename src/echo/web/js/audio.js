@@ -5,7 +5,7 @@ import { $, S, ui, payload } from "./state.js";
 import { say, updateButtons } from "./controls.js";
 import { requestDraw } from "./scene.js";
 
-/* ------------------------------------------------------------------ audio element */
+// AUDIO ELEMENT
 export const audio = new Audio();
 
 audio.addEventListener("timeupdate", () => { updatePlayer(); requestDraw(); });
@@ -20,7 +20,7 @@ function loop() {
 
 export const togglePlay = () => audio.paused ? audio.play() : audio.pause();
 
-// Stop playback and forget both renders (used by Start over and when loading a demo).
+// Stop playback and forget both renders (Start over; when loading a demo)
 export function resetAudio() {
   audio.pause();
   if (ui.rendered) URL.revokeObjectURL(ui.rendered.url);
@@ -32,7 +32,7 @@ export function resetAudio() {
   audio.removeAttribute("src");
 }
 
-/* ------------------------------------------------------------------ player bar */
+// PLAYER BAR
 const fmtT = s => { s = Math.max(0, s); return Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0"); };
 
 export function updatePlayer() {
@@ -54,7 +54,7 @@ export function updatePlayer() {
   $("#btn-ab").textContent = ui.showingPrev ? "Hear latest" : "Hear previous";
 }
 
-/* ------------------------------------------------------------------ render */
+// RENDER
 export async function doRender() {
   if (ui.rendering || !S.sources.length) return;
   ui.rendering = true;
@@ -94,7 +94,7 @@ export async function doRender() {
   }
 }
 
-/* ------------------------------------------------------------------ player controls */
+// PLAYER CONTROLS
 $("#btn-render").addEventListener("click", doRender);
 $("#btn-play").addEventListener("click", togglePlay);
 $("#scrub").addEventListener("input", e => audio.currentTime = +e.target.value);

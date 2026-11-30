@@ -1,6 +1,7 @@
 # Raw video editing files
 demo-video-parts/
 compositions/
+*.zip
 
 # Python
 __pycache__/

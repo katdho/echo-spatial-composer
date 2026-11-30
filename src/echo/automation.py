@@ -48,7 +48,7 @@ INTERPOLATIONS = ("linear", "smoothstep")
 
 # name -> (lowest, highest). Curve output is clamped to this range before use.
 PARAMS = {
-    "gain_db":        (-120.0, 24.0),   # -120 dB is effectively silence
+    "gain_db":        (-120.0, 24.0),   # -120 dB == ~silence
     "send":           (0.0, 1.0),
     "doppler":        (0.0, 4.0),
     "delay_feedback": (0.0, 0.95),

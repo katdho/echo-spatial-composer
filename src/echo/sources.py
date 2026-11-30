@@ -17,7 +17,8 @@ from . import dsp
 F_S = 44100
 
 def pluck_instrument(pitch, duration: float, t60: float | None = None, damping: float = 0.5,
-                     pick_position: float = 0.0, f_s: int = F_S, seed: int | None = None) -> pq.Audio:
+                     pick_position: float = 0.0, f_s: int = F_S, seed: int | None = None,
+                     release: float = 0.0) -> pq.Audio:
     """Generate a Karplus-Strong string as a pyquist instrument; 
     `pitch` is a name ("E3") or a MIDI number
     """
@@ -25,12 +26,14 @@ def pluck_instrument(pitch, duration: float, t60: float | None = None, damping: 
         pitch = pq.helper.pitch_name_to_pitch(pitch)
     f0 = float(pq.helper.pitch_to_frequency(pitch))
     rng = np.random.default_rng(seed)
-    y = dsp.pluck(f0, duration, f_s, t60=t60, damping=damping, pick_position=pick_position, rng=rng)
+    y = dsp.pluck(f0, duration, f_s, t60=t60, damping=damping, pick_position=pick_position,
+                  rng=rng, release=release)
     return pq.Audio(y.astype(np.float32), f_s)
 
 
 def pluck_line(notes: Sequence[tuple], t60: float = 2.0, damping: float = 0.5,
-               pick_position: float = 0.0, f_s: int = F_S, seed: int = 0) -> pq.Audio:
+               pick_position: float = 0.0, f_s: int = F_S, seed: int = 0,
+               release: float = 0.0) -> pq.Audio:
     """Render sequence of plucked notes: [(onset_seconds, pitch, duration_seconds), ...] 
     with the plucked-string model into one mono Audio, using pq.Score
     """
@@ -40,7 +43,7 @@ def pluck_line(notes: Sequence[tuple], t60: float = 2.0, damping: float = 0.5,
 
     def inst(pitch, duration, seed):
         return pluck_instrument(pitch, duration, t60=t60, damping=damping,
-                                pick_position=pick_position, f_s=f_s, seed=seed)
+                                pick_position=pick_position, f_s=f_s, seed=seed, release=release)
     return score.render(inst)
 
 

@@ -69,34 +69,40 @@ def test_fractional_delay_integer_and_half():
     """Verify fractional delay handles integer and half-sample delays correctly"""
     x = rng.standard_normal(100)
 
-    # Integer delay should shift the signal by exactly 3 samples
     assert np.allclose(
         dsp.fractional_delay(x, np.full(100, 3.0))[3:],
         x[:-3]
     )
-    # Half-sample delay should linearly interpolate neighboring samples
     h = dsp.fractional_delay(x, np.full(100, 2.5))[3:]
     assert np.allclose(h, 0.5*(x[1:-2] + x[0:-3]))
 
 
-def test_pluck_pitch():
-    """Verify synthesized plucked strings produce notes within 25 cents of the target pitch"""
-    for f0 in (110.0, 261.63, 880.0):
-        y = dsp.pluck(
-            f0, 1.0, f_s, t60=1.5,
-            rng=np.random.default_rng(0)
-        )
-        seg = y[2000:20000] # Pitch = 1st autocorrelation peak
-        ac = np.correlate(seg, seg[:9000], "valid")
-        lo, hi = int(f_s/(f0*1.1)), int(f_s/(f0*0.9))
-        lag = lo + np.argmax(ac[lo:hi])
+def _pluck_cents(f0, **kw):
+    y = dsp.pluck(f0, 1.0, f_s, t60=1.5, rng=np.random.default_rng(0), **kw)
+    seg = y[2000:20000] # Pitch = 1st autocorrelation peak
+    ac = np.correlate(seg, seg[:9000], "valid")
+    lo, hi = int(f_s/(f0*1.1)), int(f_s/(f0*0.9))
+    lag = lo + np.argmax(ac[lo:hi])
 
-        # Parabolic interpolation for sub-sample lag
-        a, b, c = ac[lag-1], ac[lag], ac[lag+1]
-        lag = lag + 0.5*(a-c)/(a- 2*b + c)
-        f = f_s/lag
-        cents = 1200*np.log2(f/f0)
-        assert abs(cents) < 25, (f0, f, cents)
+    a, b, c = ac[lag-1], ac[lag], ac[lag+1]
+    lag = lag + 0.5*(a-c)/(a- 2*b + c)
+    return 1200*np.log2(f_s/lag/f0)
+
+
+def test_pluck_pitch():
+    """Plucked strings land within 3 cents of the target, from A2 up to C7.
+    (Without tuning, integer loop lengths miss by up to ~40 cents at the top.)"""
+    for f0 in (110.0, 261.63, 880.0, 1174.66, 1318.51, 2093.0):
+        assert abs(_pluck_cents(f0)) < 3, (f0, _pluck_cents(f0))
+    worst_untuned = max(abs(_pluck_cents(440*2**((m-69)/12), tune=False)) for m in range(60, 98))
+    assert worst_untuned > 10    
+
+
+def test_pluck_release_fades_tail():
+    """`release` fades a note that the score cuts short, so it never clicks"""
+    y = dsp.pluck(440.0, 0.3, f_s, t60=3.0, release=0.03, rng=np.random.default_rng(0))
+    assert abs(y[-1]) < 1e-6 and np.max(np.abs(y[-100:])) < 0.02
+    assert len(y) == int(0.3*f_s)
 
 
 def test_itd_matches_head_width():
@@ -133,7 +139,6 @@ def test_doppler_flyby():
     f_out = dominant_freq(y[int(3.0*f_s):int(3.7*f_s)])
     assert f_in > 1000*1.03 and f_out < 1000*0.97, (f_in, f_out)
 
-    # Disabling Doppler should preserve the original pitch
     y0 = propagate(x, px, py, f_s, Propagation(doppler=0.0))[:, 0]
     assert abs(dominant_freq(y0[int(0.3*f_s):int(1.0*f_s)])-1000) < 15
 
@@ -283,20 +288,20 @@ def test_automation_validation():
     e = _dry_scene(tone, automation={"send": lambda t: np.full_like(t, np.nan)})
     assert _raises(ValueError, lambda: e.render(1.0))
     e = _dry_scene(tone)
-    e.automation = {"time": Curve([(0, 0.3)])}         # only delay_feedback is a scene parameter
+    e.automation = {"time": Curve([(0, 0.3)])}        
     assert _raises(ValueError, lambda: e.render(1.0))
 
 
 def test_gain_automation_follows_curve():
     """Verify an automated gain_db shapes the rendered level as the curve says, within 0.25 dB"""
-    tone = np.sin(2*np.pi*200*np.arange(f_s)/f_s)      # whole cycles, so it loops seamlessly
+    tone = np.sin(2*np.pi*200*np.arange(f_s)/f_s)      
     prop = Propagation(air_absorption=0, head_shadow=0)
-    g = Curve([(1.0, -30.0), (7.0, 0.0)])              # linear in dB
+    g = Curve([(1.0, -30.0), (7.0, 0.0)])              
     a = _dry_scene(tone, motion=Static(0, 1), prop=prop, automation={"gain_db": g}
                    ).render(8.0, normalize=False).samples[:, 0]
     r = _dry_scene(tone, motion=Static(0, 1), prop=prop).render(8.0, normalize=False).samples[:, 0]
 
-    w = f_s//10                                        # 0.1 s = 20 cycles
+    w = f_s//10                                    
     for k in range(5, 75):
         seg = slice(k*w, (k + 1)*w)
         measured = 20*np.log10(np.sqrt(np.mean(a[seg]**2))/np.sqrt(np.mean(r[seg]**2)))
@@ -316,9 +321,6 @@ def test_send_automation():
 
     fixed = scene(0.4)
     assert np.allclose(fixed, scene(0.0, {"send": Curve([(0, 0.4)])}), atol=1e-9)
-
-    # send jumps from 0 to 1 at 2 s: the reverb hasn't been fed before that, so
-    # nothing before 2 s can differ from the send = 0 render
     off = scene(0.0)
     step = scene(0.0, {"send": Curve([(2.0, 0.0), (2.0, 1.0)])})
     pre = int(2.0*f_s)
@@ -335,13 +337,10 @@ def test_keyframe_paths():
     s = KeyframePath.from_points([(0, 0, 0), (1, 1, 0)], "smoothstep")
     assert np.isclose(s(np.array([0.25]))[0][0], 0.15625)
 
-    # 3 m away, from straight ahead (azimuth 0) to the listener's right (90)
     q = PolarPath(distance=3.0, azimuth=Curve([(0, 0), (2, 90)]))
     qx, qy = q(np.array([0.0, 1.0, 2.0]))
     assert np.allclose(qx, [0, 3*np.sin(np.pi/4), 3]) and np.allclose(qy, [3, 3*np.cos(np.pi/4), 0])
 
-    # no wrap-around: 720 degrees over 4 s is 180 deg/s, two full turns that end where they began.
-    # t = 0.5 -> 90 deg (right), 1 -> 180 (behind), 2 -> 360 (ahead again), 4 -> 720
     two = PolarPath(distance=2.0, azimuth=Curve([(0, 0), (4, 720)]))
     tx, ty = two(np.array([0.0, 0.5, 1.0, 2.0, 4.0]))
     assert np.allclose(tx, [0, 2, 0, 0, 0], atol=1e-9) and np.allclose(ty, [2, 0, -2, 2, 2], atol=1e-9)
@@ -365,19 +364,15 @@ def test_doppler_automation():
     x = np.sin(2*np.pi*1000*t)
     px, py = Flyby(-30, 2, 30, 2, duration=4.0)(t)
 
-    # a constant array reproduces the scalar formula (D-1)*(r - r0)
     y1 = propagate(x, px, py, f_s, Propagation(doppler=1.7))
     y2 = propagate(x, px, py, f_s, Propagation(), doppler=np.full(N, 1.7))
     assert np.abs(y1 - y2).max() < 1e-6
 
-    # off while approaching, physical afterwards: pitch is flat early, falls late
     d = Curve([(1.2, 0.0), (1.3, 1.0)])
     y = propagate(x, px, py, f_s, Propagation(), doppler=d(t))[:, 0]
     assert abs(dominant_freq(y[int(0.3*f_s):int(1.0*f_s)]) - 1000) < 15
     assert dominant_freq(y[int(3.0*f_s):int(3.7*f_s)]) < 1000*0.97
 
-    # a hard step 0 -> 3 mid-flight must not jump the delay (that would be a click):
-    # no sample-to-sample change larger than a smoothly pitch-shifted 1 kHz sine allows
     step = np.where(t < 2.0, 0.0, 3.0)
     flat = Propagation(rolloff=0, air_absorption=0, head_shadow=0)
     q = propagate(x, px, py, f_s, flat, doppler=step)[:, 0]
@@ -392,7 +387,7 @@ def test_ping_pong_time_varying_feedback():
     assert np.allclose(dsp.ping_pong(x, M, np.full(f_s, 0.8)), dsp.ping_pong(x, M, 0.8))
 
     g = np.full(f_s, 0.8)
-    g[M] = 0.5                                        # the knob when echo 1 is formed
+    g[M] = 0.5                                        
     y = dsp.ping_pong(x, M, g)
     assert np.isclose(y[M, 1], 0.5) and np.isclose(y[2*M, 0], 0.5*0.8)
 
@@ -409,19 +404,15 @@ def test_delay_feedback_automation_and_tail():
                      motion=Static(0, 2), loop=False)
         return e
 
-    # Echoes form every 0.25 s from t = 0.1. Feedback 0.8 until 0.7 s, then 0:
-    # echoes at 0.35 and 0.6 are made; the one that would form at 0.85 is not.
     e = scene(Curve([(0.0, 0.8), (0.7, 0.8), (0.7, 0.0)]))
     y = e.render(2.0, normalize=False).samples
     energy = lambda a, b: float((y[int(a*f_s):int(b*f_s)]**2).sum())
     assert energy(0.6, 0.65) > 1e-3 and energy(0.85, 1.0) < 1e-9
-
-    # a constant curve equals the fixed setting
     a = scene().render(2.0, normalize=False).samples
     b = scene(Curve([(0, 0.8)])).render(2.0, normalize=False).samples
     assert a.shape == b.shape and np.allclose(a, b, atol=1e-9)
 
-    # the tail follows the feedback that applies once the sources stop
+
     assert scene(Curve([(0, 0.8), (1, 0.0)]))._tail_seconds(2.0) == 0.0
     assert scene(Curve([(0, 0.0), (1, 0.9)]))._tail_seconds(2.0) > 5.0
 
@@ -453,7 +444,7 @@ def test_web_automation_json():
     st = {
         "length": 4,
         "room": {"enabled": False}, "reverb": {"enabled": False}, "delay": {"enabled": True},
-        "automation": {"delay_feedback": [[0, 0.2], [2, 5.0]]},             # 5.0 clamps to 0.95
+        "automation": {"delay_feedback": [[0, 0.2], [2, 5.0]]},            
         "sources": [{
             "kind": "ticks", "id": "a", "motion": "Static", "x": 0, "y": 3,
             "path": [[0, -3, 2], [2, 3, 2, "smoothstep"], ["bad"], [1, "nan", 0]],
@@ -462,24 +453,22 @@ def test_web_automation_json():
     }
     e, length = webui.build_echo(st)
     src = e.sources[0]
-    assert set(src.automation) == {"gain_db", "doppler"}                    # "send" was junk
+    assert set(src.automation) == {"gain_db", "doppler"}                
     assert np.isclose(src.automation["gain_db"](1.0), -10.0)
     assert np.isclose(e.automation["delay_feedback"](2.0), 0.95)
 
-    # the two good path rows survive; the junk ones are dropped
     xs = webui.scene_paths(st)["paths"]["a"]["x"]
     assert len(xs) >= 300 and abs(xs[0] + 3) < 1e-6 and abs(xs[-1] - 3) < 1e-6
     out = e.render(length)
     assert out.samples.shape[1] == 2 and out.peak_amplitude > 0.1
 
-    # nothing usable -> falls back to the normal controls without raising
     m = webui.build_motion({"motion": "Static", "x": 1, "y": 2, "path": "oops"})
     assert (m.x, m.y) == (1, 2)
     assert webui.build_source_automation({"automation": {"gain": [[0, "x"]], "send": None}}) == {}
     assert webui.build_scene_automation({"automation": 7}) == {}
 
 
-# ---------------------------------------------------------------- granular synthesis
+# GRANULAR SYNTHESIS
 def _tone(f, seconds=2.0):
     return np.sin(2*np.pi*f*np.arange(int(seconds*f_s))/f_s)
 
@@ -544,10 +533,306 @@ def test_granular_source_in_echo_and_panel():
     e2, length = webui.build_echo(st)
     out2 = e2.render(length)
     assert out2.samples.shape[1] == 2 and out2.peak_amplitude > 0.1
-    # different grain settings give a different (cached separately) sound
+
     a1, _ = webui.make_audio("grains", "", {"gdens": 10})
     a2, _ = webui.make_audio("grains", "", {"gdens": 150})
     assert not np.array_equal(a1.samples, a2.samples)
+
+
+# ORCHESTRA
+
+def centroid_cents(y, f0, width=60.0, fs=f_s, t0=0.4):
+    """Power-weighted mean pitch of the partial near f0, in cents from f0"""
+    seg = y[int(t0*fs):]
+    X = np.abs(np.fft.rfft(seg*np.hanning(len(seg)), 16*len(seg)))**2
+    F = np.fft.rfftfreq(16*len(seg), 1/fs)
+    c = 1200*np.log2(np.maximum(F, 1e-9)/f0)
+    m = np.abs(c) < width
+    return float(np.sum(c[m]*X[m])/np.sum(X[m]))
+
+
+def test_instruments_in_tune():
+    """Every pitched voice is centred on its MIDI note (vibrato and detune average out)"""
+    from echo import instruments as ins
+    for name, notes in (("lead", (57, 69, 81)), ("violin", (57, 69, 81)),
+                        ("horn", (45, 57, 69)), ("cello", (36, 48, 60)),
+                        ("flute", (72, 84, 96)), ("bass_note", (40, 46, 52))):
+        for m in notes:
+            y = getattr(ins, name)(m, 3.0)
+            err = centroid_cents(y, float(ins.midi_to_hz(m)))
+            assert abs(err) < 2.5, (name, m, err)
+    y = ins.pad_chord([57, 60, 64], 3.0)
+    for m in (57, 60, 64):
+        assert abs(centroid_cents(y, float(ins.midi_to_hz(m)), width=40)) < 4, m
+
+
+def test_new_voices_in_tune():
+    """Guitar (distorted), choir and spiccato strings are centred on their notes"""
+    from echo import instruments as ins
+    for m in (40, 45, 50):
+        y = ins.guitar(m, 2.0, power=False, seed=3)
+        assert abs(centroid_cents(y, float(ins.midi_to_hz(m)), t0=0.05)) < 5, ("guitar", m)
+    for m in (57, 64, 69):
+        y = ins.choir(m, 3.0)
+        assert abs(centroid_cents(y, float(ins.midi_to_hz(m)))) < 5, ("choir", m)
+    for m in (60, 72):
+        y = ins.spiccato(m, 0.6)
+        assert abs(centroid_cents(y, float(ins.midi_to_hz(m)), t0=0.0)) < 4, ("spiccato", m)
+    y = ins.guitar(45, 2.0, power=True, seed=3)
+    X = np.abs(np.fft.rfft(y[2000:]*np.hanning(len(y)-2000), 8*len(y))); F = np.fft.rfftfreq(8*len(y), 1/f_s)
+    for m in (45, 52, 57):
+        f = float(ins.midi_to_hz(m)); band = (F > f*0.985) & (F < f*1.015)
+        assert X[band].max() > 0.05*X.max(), m
+
+
+def test_harp_is_sparse_and_audible():
+    """The continuous 16th-note harp (inaudible 'windchime' shimmer) is gone"""
+    import composition as C
+    ev = C.build_events()
+    assert len(ev["arp_a"]) < 150
+    assert "arp_b" not in ev
+    sc = C.build_scene()
+    assert next(s for s in sc.sources if s.name == "harp").gain_db >= -8
+
+
+def test_seventh_chords_are_safe():
+    """Pad/choir 7ths are the key's own 7th and never a semitone from a melodic note"""
+    import composition as C
+    from echo import seventh_pc
+    tl = C.build_timeline()
+    ev = C.build_events(tl)
+    assert len(ev["sev"]) >= 20
+    for s0, pc in ev["sev"].items():
+        assert pc == seventh_pc(tl.at(s0 + 0.01), tl.key_at(s0 + 0.01))
+        s1 = tl.end_of(s0 + 0.01)
+        for part in ("lead", "harmony", "flute"):
+            for t, kw in ev[part]:
+                if s0 - 1e-6 <= t < s1 - 1e-6:
+                    assert (kw["midi"] - pc) % 12 not in (1, 11), (part, t)
+
+
+def test_no_scale_runs():
+    import composition as C
+    assert "runs" not in C.build_events()
+    assert not any(s.name == "string runs" for s in C.build_scene().sources)
+
+
+def test_scale_run_and_layers():
+    from echo import Chord, Key, scale_run
+    k = Key(9, True)
+    run = scale_run(60, 8, k, Chord(4), up=True)
+    assert run[0] == 60 and len(run) == 8 and run == sorted(run)
+    assert all(k.contains(m) or Chord(4).contains(m) for m in run)
+    assert all(b - a in (1, 2, 3) for a, b in zip(run, run[1:]))
+    import composition as C
+    ev = C.build_events()
+    chorus3 = [t for t, _ in ev["drums"] if 32*C.BAR <= t < 33*C.BAR]
+    chorus1 = [t for t, _ in ev["drums"] if 12*C.BAR <= t < 13*C.BAR]
+    assert len(chorus3) > len(chorus1) + 3                          
+
+
+def test_vibrato_is_zero_mean():
+    """Vibrato fading in must not push the note sharp (it did with a 1-cos phase term)"""
+    from echo import instruments as ins
+    y = ins.saw(440.0, 2*f_s, f_s, vib_hz=5.0, vib_depth=0.01, vib_delay=0.2)
+    assert abs(centroid_cents(y, 440.0, width=80)) < 1.0
+
+
+def test_tuned_percussion():
+    """Kick, tom and impact settle on the MIDI pitch they are given"""
+    from echo import instruments as ins
+    for name, pitch, lo_s in (("tom", 55, 0.18), ("impact", 35, 0.45), ("kick", 33, 0.2)):
+        hit = ins.drum_hit(name, 1.0, 0, pitch=pitch)
+        seg = hit[int(lo_s*f_s):int((lo_s+0.15)*f_s)]
+        f = dominant_freq(seg)
+        want = float(ins.midi_to_hz(pitch))
+        assert abs(1200*np.log2(f/want)) < 60, (name, f, want)  
+    assert np.array_equal(ins.drum_hit("snare", 1.0, 3), ins.drum_hit("snare", 1.0, 3, pitch=40))
+
+
+def test_theory_chords_and_harmony():
+    from echo import Chord, Key, Timeline, harmonize
+    from echo import theory
+    am, e = Chord(9, True), Chord(4)
+    assert am.pcs == (9, 0, 4) and e.pcs == (4, 8, 11)          
+    assert am.voice(55) == [57, 60, 64, 69] and am.bass_root() == 45
+    assert am.nearest(86) == 88 and am.nearest(80, 70, 90) == 81   
+    assert all(am.contains(m) for m in am.tones(40, 90))
+    for midi in range(60, 90):
+        for ch in (am, e, Chord(7), Chord(5)):
+            h = harmonize(midi, ch)
+            assert h is None or (ch.contains(h) and 55 <= h <= 96 and h != midi)
+    k = Key(9, True)
+    assert k.scale_pcs == (9, 11, 0, 2, 4, 5, 7)               # A B C D E F G
+
+    tl = Timeline()
+    tl.add(0, 1, am, k); tl.add(1, 2, e, k)
+    assert tl.at(0.5) == am and tl.at(1.0) == e and tl.end_of(0.2) == 1
+    assert abs(tl.clip(0.8, 1.0) - 0.2) < 1e-9 and abs(tl.clip(0.8, 1.0, ring=0.1) - 0.3) < 1e-9
+    try:
+        tl.add(1.5, 3, am, k)
+        raise AssertionError("overlap accepted")
+    except ValueError:
+        pass
+
+
+def test_audit_catches_the_original_bug():
+    """The original diatonic_third used C-natural-minor's pitch classes and ignored the chord"""
+    from echo import theory
+    import composition as C
+    tl = C.build_timeline()
+    wrong_scale = [0, 2, 3, 5, 7, 8, 10]
+
+    def bad_third(midi, shift=0):
+        base = midi - shift
+        pc = base % 12
+        if pc not in wrong_scale:
+            return None
+        degree = wrong_scale.index(pc)
+        nxt = wrong_scale[(degree + 2) % 7]
+        target = 12*(base//12) + nxt
+        if nxt <= pc:
+            target += 12
+        return target + shift
+
+    notes = []
+    for b, midi, beats in C.MEL["chorus"]:
+        t = 24*C.BAR + b*C.BEAT
+        h = bad_third(midi + 2, 2)
+        if h is not None and beats >= 0.75:
+            notes.append((t, beats*C.BEAT, h))
+    assert len(theory.audit(notes, tl, "chord")) >= len(notes)//2
+
+
+def test_composition_parts_follow_the_chords():
+    """Every part's every note is a tone of the chord sounding then; melody is in key"""
+    import composition as C
+    tl = C.build_timeline()
+    ev = C.build_events(tl)
+    report = C.audit_events(ev, tl)
+    for part, problems in report.items():
+        assert not problems, (part, problems[:3])
+    assert all(len(ev[p]) > 0 for p in ("harmony", "flute", "horns", "cello", "bass",
+                                        "arp_a", "pad", "lead", "lead2",
+                                        "guitar", "choir", "ostinato", "trem"))
+
+
+def test_composition_melody_and_cadence():
+    import composition as C
+    from echo import Chord
+    tl = C.build_timeline()
+    ev = C.build_events(tl)
+    verse = [kw["midi"] for t, kw in ev["lead"] if 4*C.BAR <= t < 12*C.BAR]
+    assert verse == [m for _, m, _ in C.MEL["verse"]]
+    chorus1 = [kw["midi"] for t, kw in ev["lead"] if 12*C.BAR <= t < 20*C.BAR]
+    assert chorus1 == [m for _, m, _ in C.MEL["chorus"]]
+    assert tl.at(40*C.BAR + 0.1) == Chord(11, True)
+    assert tl.at(41*C.BAR + 0.1) == Chord(7)
+    assert tl.at(42*C.BAR + 0.1) == Chord(4, True)
+    assert tl.at(43*C.BAR + 0.1) == Chord(6)
+    assert tl.at(44*C.BAR + 0.1) == Chord(11, True)
+    assert tl.end_of(44*C.BAR + 0.1) >= 46*C.BAR             
+    t_last, kw_last = ev["lead"][-1]
+    assert kw_last["midi"] % 12 == 11 and abs(t_last - 44*C.BAR) < 1e-6  
+    assert kw_last["dur"] > 6*C.BEAT                          
+    assert ev["lead"][-2][1]["midi"] % 12 == 10              
+    final_horns = sorted(kw["midi"] for t, kw in ev["horns"] if t >= 44*C.BAR - 1e-6)
+    assert final_horns == [50, 54, 59, 62, 66, 71, 74]        
+    final_bass = [kw["midi"] for t, kw in ev["bass"] if t >= 44*C.BAR - 1e-6]
+    assert all(m % 12 == 11 for m in final_bass)
+    hits = [(t, kw["kind"]) for t, kw in ev["drums"] if abs(t - 44*C.BAR) < 1e-6]
+    assert ("impact" in [k for _, k in hits]) and ("crash" in [k for _, k in hits])
+
+    for t, kw in ev["drums"]:
+        if kw["pitch"] is None:
+            continue
+        if kw["kind"] in ("kick", "impact"):
+            assert kw["pitch"] % 12 == tl.key_at(t).tonic, (t, kw)
+        elif kw["kind"] == "tom":
+            assert tl.at(t).contains(kw["pitch"]), (t, kw)
+
+
+def test_harmony_line_is_smooth_and_clean():
+    """Voice-led harmony: chord tones, modest leaps, no parallel fifths/octaves, not shrill"""
+    import composition as C
+    tl = C.build_timeline()
+    ev = C.build_events(tl)
+    mel = {round(t, 6): kw["midi"] for t, kw in ev["lead"]}
+    pairs = [(mel[round(t, 6)], kw["midi"]) for t, kw in ev["harmony"]]
+    assert len(pairs) > 100
+    leaps = [abs(b[1] - a[1]) for a, b in zip(pairs, pairs[1:])]
+    assert sum(leaps)/len(leaps) < 3.2, sum(leaps)/len(leaps)
+    for (m0, h0), (m1, h1) in zip(pairs, pairs[1:]):
+        if m0 != m1 and (m0 - h0) % 12 == (m1 - h1) % 12 and (m0 - h0) % 12 in (0, 7):
+            raise AssertionError(("parallel perfect interval", m0, h0, m1, h1))
+    assert max(h for _, h in pairs) <= 80
+    below = sum(1 for m, h in pairs if h < m)
+    assert below/len(pairs) > 0.6                             
+
+
+def test_voice_lead_moves_little():
+    from echo import Chord, voice_lead
+    prev = voice_lead(None, Chord(5), 55, 72)                    
+    nxt = voice_lead(prev, Chord(7), 55, 72)                     
+    assert sorted(m % 12 for m in nxt) == [2, 7, 11]
+    assert sum(abs(a - b) for a, b in zip(sorted(prev), nxt)) <= 6
+
+
+def test_registers_not_shrill():
+    import composition as C
+    ev = C.build_events()
+    assert max(kw["midi"] for _, kw in ev["lead"]) <= 88
+    assert max(kw["midi"] for _, kw in ev["flute"]) <= 86
+    assert max(kw["midi"] for _, kw in ev["harmony"]) <= 80
+
+
+def test_melody_steps_back_in_second_half():
+    """The lead's automated gain drops through the piece so other parts are audible"""
+    import composition as C
+    scene = C.build_scene()
+    lead = next(s for s in scene.sources if s.name == "lead")
+    g = lead.automation["gain_db"]
+    assert g(8*C.BAR) > g(28*C.BAR) + 4 and g(8*C.BAR) > g(36*C.BAR) + 4
+
+
+def test_bridge_cloud_follows_the_chords():
+    """The generated cloud source plays F, G, F, E in the bridge bars, not one fixed chord"""
+    import composition as C
+    from echo import grain_cloud, Curve
+    tl = C.build_timeline()
+    n_b = 4*C.BAR
+    cloud = grain_cloud(C.cloud_source(None, tl), n_b, fs=f_s,
+                        grain_ms=60, density=60, position=C.cloud_position(),
+                        position_jitter=0.01, pitches=[-12, 0, 0, 12], seed=7)
+    x = np.asarray(cloud.samples[:, 0], dtype=np.float64)
+    for k in range(4):
+        seg = x[int(k*C.BAR*f_s):int((k+1)*C.BAR*f_s)]
+        S = np.abs(np.fft.rfft(seg*np.hanning(len(seg)), 8*len(seg)))**2
+        F = np.fft.rfftfreq(8*len(seg), 1/f_s)
+        m = (F > 60) & (F < 500)         
+        pcs = np.round(69 + 12*np.log2(F[m]/440)).astype(int) % 12
+        energy = np.array([S[m][pcs == p].sum() for p in range(12)])
+        chord = tl.at(20*C.BAR + (k + 0.5)*C.BAR)
+        assert set(np.argsort(-energy)[:3]) == set(chord.pcs), (k, chord.name)
+
+
+def test_pitched_sources_have_no_doppler():
+    """A moving pitched source must not bend its pitch: Doppler is off for all of them"""
+    import composition as C
+    scene = C.build_scene()
+    for s in scene.sources:
+        if s.name.startswith("riser"):
+            continue
+        assert s.prop.doppler == 0.0, s.name
+
+
+def test_mastering():
+    from echo import mastering
+    import pyquist as pq
+    y = (0.9*np.sin(2*np.pi*440*np.arange(f_s*4)/f_s))[:, None].repeat(2, axis=1)
+    out = mastering.master(pq.Audio(y.astype(np.float32), f_s), fade_out=1.0)
+    assert abs(out.peak_amplitude - 10**(-1/20)) < 0.02
+    assert np.max(np.abs(out.samples[-10:])) < 0.01 and np.max(np.abs(out.samples[:5])) < 0.01
 
 
 if __name__ == "__main__":
