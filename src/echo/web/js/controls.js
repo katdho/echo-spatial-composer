@@ -252,6 +252,9 @@ export function renderRight() {
         hint: "How loud the reverb is in the mix." })
   ], ["enabled", "kind", "t60", "damping", "size", "predelay", "level_db"], "Turns the reverb on or off."));
 
+  rail.append(group("Final polish", [h("p", { class: "empty-note", text: "Soft-clips, rolls off above 9 kHz, fades the ends and sets the peak to -1 dB, like the finished composition. Off: a plain mix." })],
+    () => { S.master = g.master; }, toggle("Final polish on or off", () => !!S.master, v => { S.master = v; }, "Mastering applied to the whole mix when it renders.")));
+
   rail.append(grp("Ping-pong echo", D, g.delay, [
     mkG(D, g.delay, { key: "time", label: "Time between echoes", min: 0.05, max: 1.5, step: 0.005, 
         fmt: v => Math.round(v * 1000) + " ms", hint: "Gap between repeats. Each repeat bounces to the other ear." }),

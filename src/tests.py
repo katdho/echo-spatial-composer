@@ -173,6 +173,27 @@ def test_ping_pong_alternates():
     assert abs(y[4410, 0]) < 1e-12
 
 
+def test_showcase_scene_and_catalog():
+    """The full composition is the first example scene; its parts and instruments are
+    catalog sounds, and the scene uses only sounds the catalog can make"""
+    import composition as C
+    from echo import showcase, webui
+
+    p = webui.PRESETS[0]
+    assert p["id"] == "composition" and p["master"] and len(p["sources"]) <= webui.MAX_SOURCES
+    ids = {k["id"] for k in webui.KINDS}
+    assert all(s["kind"] in ids for s in p["sources"])
+    assert {"part_lead", "part_cloud", "part_riser", "inst_harp", "inst_drums"} <= ids
+    # the keyframes come from the same tables composition.build_scene() uses
+    lead = next(s for s in p["sources"] if s["kind"] == "part_lead")
+    assert [pt[1] for pt in lead["automation"]["gain"]] == [v for _, v in C.GAIN_BARS["lead"]]
+    cloud = next(s for s in p["sources"] if s["kind"] == "part_cloud")
+    assert abs(cloud["start"] - 20*C.BAR) < 1e-6 and len(cloud["path"]) > 50
+    # an instrument loop is exactly four bars so that it repeats cleanly
+    audio, _ = webui.make_audio("inst_bass")
+    assert abs(len(audio.samples)/C.FS - 4*C.BAR) < 1e-3 and audio.peak_amplitude > 0.1
+
+
 def test_web_panel_backend():
     """Verify demo presets build and render audible stereo, and invalid inputs are handled safely"""
     from echo import webui

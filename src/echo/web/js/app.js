@@ -37,6 +37,7 @@ $("#btn-reset").addEventListener("click", () => {
   S.room = { ...G0.room };
   S.reverb = { ...G0.reverb };
   S.delay = { ...G0.delay };
+  S.master = G0.master;
   S.sources.forEach(s => PARAM_KEYS.forEach(k => s[k] = s.def[k]));
   syncLength();
   renderLeft();

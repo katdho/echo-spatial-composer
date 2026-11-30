@@ -8,7 +8,7 @@ import { updatePlayer, resetAudio } from "./audio.js";
 
 /* ------------------------------------------------------------------ sources */
 export function addSource(kind, over = {}, arg = "", name = "") {
-  if (S.sources.length >= 12) return say("That's the maximum of 12 sounds. Remove one to add another", "err");
+  if (S.sources.length >= 24) return say("That's the maximum of 24 sounds. Remove one to add another", "err");
   S.sources.push(newSource(kind, over, arg, name));
   ui.sel = S.sources.length - 1;
   markDirty();
@@ -47,7 +47,10 @@ export function go(v) {
 export function renderSetup() {
   const kg = $("#kind-grid");
   kg.replaceChildren();
+  let group = null;
   for (const k of ui.catalog.kinds.filter(k => !k.hidden)) {
+    if (k.group && k.group !== group) kg.append(h("h3", { class: "kind-group", text: k.group }));
+    group = k.group || null;
     const n = S.sources.filter(s => s.kind === k.id).length;
     kg.append(h("button", { class: "card", onclick: () => { addSource(k.id); renderSetup(); } }, n ? h("i", { class: "count", text: String(n) }) : null, h("b", { text: k.label }), h("span", { text: k.blurb })));
   }
@@ -68,8 +71,8 @@ export function renderSetupBar() {
 export function loadPreset(p) {
   resetAudio();
   setState({ length: p.length, sources: [], room: { ...ROOM0, ...p.room }, reverb: { ...REVERB0, ...p.reverb }, delay: { ...DELAY0, ...p.delay },
-    automation: JSON.parse(JSON.stringify(p.automation || {})) });
-  for (const d of p.sources) { const { kind, name, ...over } = JSON.parse(JSON.stringify(d)); S.sources.push(newSource(kind, over, "", name)); }
+    automation: JSON.parse(JSON.stringify(p.automation || {})), master: !!p.master });
+  for (const d of p.sources) { const { kind, name, arg, ...over } = JSON.parse(JSON.stringify(d)); S.sources.push(newSource(kind, over, arg || "", name)); }
   setG0(S);
   ui.built = true;
   ui.sel = 0;
@@ -81,7 +84,7 @@ export function loadPreset(p) {
 
 function presetState(p) {
   const st = { length: p.length, sources: [], room: { ...ROOM0, ...p.room } };
-  for (const d of p.sources) { const { kind, name, ...over } = d; st.sources.push(newSource(kind, over, "", name)); }
+  for (const d of p.sources) { const { kind, name, arg, ...over } = d; st.sources.push(newSource(kind, over, arg || "", name)); }
   return st;
 }
 
@@ -143,7 +146,10 @@ const dlg = $("#add-dialog");
 export function openAdd() {
   const g = $("#dlg-grid");
   g.replaceChildren();
+  let group = null;
   for (const k of ui.catalog.kinds.filter(k => !k.hidden)) {
+    if (k.group && k.group !== group) g.append(h("h3", { class: "kind-group", text: k.group }));
+    group = k.group || null;
     g.append(h("button", { class: "card", onclick: () => { addSource(k.id); renderLeft(); requestDraw(); say(`Added ${S.sources[ui.sel].name}.`); dlg.close(); } }, h("b", { text: k.label }), h("span", { text: k.blurb })));
   }
   dlg.showModal();

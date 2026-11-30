@@ -17,6 +17,9 @@ Endpoints:
     POST /api/render    Render a scene and return stereo WAV audio.
     POST /api/upload    Upload an audio file.
     POST /api/probe     Check whether a sound can be loaded.
+
+The finished composition (composition.py) is offered as the first example scene, and
+its parts and instruments as sounds, through showcase.py.
 """
 
 from __future__ import annotations
@@ -33,14 +36,14 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 import numpy as np
 import pyquist as pq
-from . import granular, sources
+from . import granular, mastering, showcase, sources
 from .automation import INTERPOLATIONS, PolarPath, Curve, KeyframePath
 from .engine import DelaySettings, Echo, ReverbSettings
 from .spatial import Flyby, Orbit, Oscillate, Propagation, Room, Spiral, Static
 
 WEB_DIR = Path(__file__).parent / "web"
 MAX_UPLOAD = 100*1024*1024
-MAX_SOURCES = 12
+MAX_SOURCES = 24
 MAX_KEYFRAMES = 256
 
 # Explicit content types for the web files. Python's mimetypes module reads the
@@ -124,6 +127,7 @@ KINDS = [
         blurb="A sound fetched by Freesound id.",
         defaults=dict(motion="Orbit", x=0, y=0, radius=3.5, speed=0.08, send=0.3))
 ]
+KINDS += showcase.kinds()          # composition parts and instruments, if composition.py is present
 KIND_BY_ID = {kind["id"]: kind for kind in KINDS}
 PRESETS = [
     dict(id="doppler",
@@ -198,6 +202,9 @@ PRESETS = [
                 x=0, y=6, gain=-8, send=0.6)]),
 ]
 
+if showcase.available():
+    PRESETS.insert(0, showcase.preset())
+
 _audio_cache: dict = {}
 _cache_lock = threading.Lock()
 _uploads: dict[str, tuple[Path, str]] = {}
@@ -250,6 +257,8 @@ def make_audio(kind: str, arg: str = "", settings: dict | None = None):
         chord = [(0.0, "A3", 4.0), (0.3, "E4", 4.0), (0.6, "C5", 4.0), (1.0, "G5", 4.0)]
         bells = sources.pluck_line(chord, t60=3.5, damping=0.2, pick_position=0.1)
         audio = granular.grain_cloud(bells, 24.0, **gp)      # 24 s so the loop is not obvious
+    elif kind.startswith(("part_", "inst_")):
+        audio = showcase.make(kind, arg)
     elif kind == "file":
         if arg not in _uploads:
             raise ValueError("That uploaded file is no longer available. Upload it again.")
@@ -543,12 +552,17 @@ class Handler(BaseHTTPRequestHandler):
             engine, length = build_echo(state)
             if not engine.sources:
                 raise ValueError("Add at least one sound first")
-            raw = engine.render(length, normalize=False)
-            samples = raw.samples*4.0
-            peak = float(np.abs(samples).max())
-            if peak > 0.95: 
-                samples *= 0.95/peak
-            audio = pq.Audio(samples.astype(np.float32), engine.fs)
+            if state.get("master"):
+                # same final polish as composition.py: soft clip, 9 kHz low-pass, fades, -1 dBFS
+                audio = mastering.master(engine.render(length), lowpass_hz=9000.0, drive=1.6, fade_out=2.0)
+                samples = np.asarray(audio.samples, dtype=np.float64)
+            else:
+                raw = engine.render(length, normalize=False)
+                samples = raw.samples*4.0
+                peak = float(np.abs(samples).max())
+                if peak > 0.95:
+                    samples *= 0.95/peak
+                audio = pq.Audio(samples.astype(np.float32), engine.fs)
             global _last_render
             change = ""
             if _last_render is not None:
@@ -609,10 +623,21 @@ def _make_server(port: int, host: str = "127.0.0.1",
     raise RuntimeError(f"Could not start ECHO on {host}:{port}: {last_error}")
 
 
+def _start_warm_up():
+    """Pre-render the composition's parts in the background so the first Render is quick.
+    On by default on your own computer. Off on Render (the cached audio is a few hundred MB);
+    ECHO_WARM=1 or 0 overrides either way."""
+    import os
+    default = "0" if "PORT" in os.environ else "1"
+    if showcase.available() and os.environ.get("ECHO_WARM", default) == "1":
+        threading.Thread(target=showcase.warm_up, daemon=True).start()
+
+
 def launch(port: int = 8765, open_browser: bool = True, host: str = "127.0.0.1",
             find_free_port: bool = True) -> None:
     """Run the control panel until interrupted w/ Ctrl+C"""
     server = _make_server(port, host, find_free_port)
+    _start_warm_up()
     actual_port = server.server_address[1]
 
     if host == "0.0.0.0":
@@ -630,5 +655,6 @@ def launch(port: int = 8765, open_browser: bool = True, host: str = "127.0.0.1",
 def serve_background(port: int = 8765) -> str:
     """Start the control panel in a background thread and return its URL."""
     server = _make_server(port)
+    _start_warm_up()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return f"http://127.0.0.1:{server.server_address[1]}/"
