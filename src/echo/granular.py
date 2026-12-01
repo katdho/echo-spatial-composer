@@ -128,7 +128,7 @@ def grain_cloud(source, seconds: float, fs: int = F_S, **kw):
 
     Accepts the same keyword arguments as granulate()
     """
-    import pyquist as pq                            # imported here so granulate() has no pyquist dependency
+    import pyquist as pq                           
 
     if isinstance(source, (str, Path)):
         source = pq.Audio.from_file(str(source))

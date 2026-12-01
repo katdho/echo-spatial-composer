@@ -184,11 +184,13 @@ def test_showcase_scene_and_catalog():
     ids = {k["id"] for k in webui.KINDS}
     assert all(s["kind"] in ids for s in p["sources"])
     assert {"part_lead", "part_cloud", "part_riser", "part_harp"} <= ids
-    # one group, and one visible card per voice: alternate takes are hidden, not repeated
-    shown = [k for k in webui.KINDS if k.get("group") and not k.get("hidden")]
+    # "Build your own": one group, one card per unique instrument ("inst_*", a pure clip). The
+    # full-length parts the scene is built from ("part_*") and the alternate takes are hidden.
+    shown = [k for k in webui.KINDS if not k.get("hidden")]
     assert {k["group"] for k in shown} == {showcase.GROUP} and len(shown) == len({k["label"] for k in shown})
+    assert not any(k["id"].startswith("part_") for k in shown)
+    assert {k["id"] for k in shown if k["id"].startswith("inst_")} == {"inst_" + i["id"] for i in showcase.INSTRUMENTS}
     assert {"part_octave_horn", "part_guitar_r", "part_tremolo"} <= {k["id"] for k in webui.KINDS if k.get("hidden")}
-    assert not any(k["id"].startswith("inst_") for k in webui.KINDS)
     # the keyframes come from the same tables composition.build_scene() uses
     lead = next(s for s in p["sources"] if s["kind"] == "part_lead")
     assert [pt[1] for pt in lead["automation"]["gain"]] == [v for _, v in C.GAIN_BARS["lead"]]
@@ -847,6 +849,159 @@ def test_pitched_sources_have_no_doppler():
         if s.name.startswith("riser"):
             continue
         assert s.prop.doppler == 0.0, s.name
+
+
+# --------------------------------------------------------------------------- #
+# Step 1: pure instrument clips and pre-rendered previews
+# --------------------------------------------------------------------------- #
+
+def test_pure_clip_removes_silence():
+    """pure_clip keeps the sound, drops long silences, keeps short rests, and caps the length"""
+    from echo import clips
+    t = np.arange(int(1.5*f_s))/f_s
+    tone = 0.5*np.sin(2*np.pi*440*t)
+    gap = lambda s: np.zeros(int(s*f_s))
+    x = np.concatenate([gap(2), tone, gap(3), tone, gap(2)])
+    assert clips.silent_fraction(x) > 0.5
+    c = clips.pure_clip(x, f_s, min_s=2.0)
+    assert 2.9 < len(c)/f_s < 3.1, len(c)/f_s                       # two notes joined, no 3 s hole
+    assert clips.silent_fraction(c) == 0 and np.abs(c).max() > 0.4
+    assert abs(dominant_freq(c[f_s:2*f_s]) - 440) < 2
+
+    short_rests = np.concatenate([gap(1), tone[:f_s//2], gap(0.2), tone[:f_s//2], gap(0.2), tone[:f_s//2], gap(1)])
+    c = clips.pure_clip(short_rests, f_s, min_s=1.0)
+    assert 1.85 < len(c)/f_s < 1.95                                 # 3 x 0.5 s + 2 x 0.2 s: rests under 0.35 s are rhythm, kept
+
+    long = np.sin(2*np.pi*220*np.arange(30*f_s)/f_s)
+    assert len(clips.pure_clip(long, f_s, max_s=10)) <= 10*f_s
+    assert _raises(ValueError, lambda: clips.pure_clip(np.zeros(f_s), f_s))
+
+    q = clips.loudness_normalize(rng.standard_normal(f_s)*0.01)
+    assert abs(20*np.log10(np.sqrt(np.mean(q**2))) + 20) < 0.5
+    assert np.abs(clips.loudness_normalize(np.r_[1.0, np.zeros(f_s)])).max() <= 10**(-1/20) + 1e-6
+
+
+def test_instrument_cards_are_unique_and_pure():
+    """Build your own: each instrument once, as a clip with no silent parts; the example scenes still work"""
+    from echo import clips, showcase, webui
+    shown = [k for k in webui.KINDS if not k.get("hidden")]
+    labels = [k["label"] for k in shown]
+    assert len(labels) == len(set(labels))
+    parts = [i["part"] for i in showcase.INSTRUMENTS]
+    assert len(parts) == len(set(parts))                            # no instrument cut from the same part twice
+    by_id = {k["id"]: k for k in webui.KINDS}
+    # the old built-in plucks, bass and cloud duplicate composition instruments: hidden, still usable by the scenes
+    assert all(by_id[i].get("hidden") for i in ("arpeggio", "counter", "drone", "bells", "note", "bass", "grains"))
+    assert all(s["kind"] in by_id for p in webui.PRESETS for s in p["sources"])
+    for k in shown:
+        a, _ = webui.make_audio(k["id"])
+        x = np.asarray(a.as_mono().samples[:, 0], dtype=np.float64)
+        assert np.abs(x).max() > 0.01, k["id"]
+        assert clips.silent_fraction(x, a.sample_rate) == 0, k["id"]
+        if k["id"].startswith("inst_"):
+            assert 3.0 <= len(x)/a.sample_rate <= 10.05, (k["id"], len(x)/a.sample_rate)
+    # a clip is a sound you can place in a scene
+    st = {"length": 4, "reverb": {"t60": 0.5}, "sources": [{"id": "g", "kind": "inst_guitar", "motion": "Orbit"}]}
+    e, length = webui.build_echo(st)
+    assert e.render(length).peak_amplitude > 0.1
+
+
+def test_preset_expansion_matches_the_browser():
+    """webui.expand_preset must start from the same values as js/state.js, or a pre-rendered
+    preview would sound different from the scene the card opens"""
+    import re
+    import json
+    from pathlib import Path
+    from echo import webui
+    js = (Path(webui.WEB_DIR) / "js" / "state.js").read_text()
+
+    def const(name):
+        body = re.search(rf"export const {name} = (\{{.*?\}});", js, re.S).group(1)
+        return json.loads(re.sub(r"(\w+):", r'"\1":', body))
+
+    assert const("BASE") == webui.BASE
+    assert const("ROOM0") == webui.ROOM0 and const("REVERB0") == webui.REVERB0 and const("DELAY0") == webui.DELAY0
+    st = webui.expand_preset(webui.PRESETS[1])
+    first = webui.PRESETS[1]["sources"][0]
+    src = st["sources"][0]
+    assert src["kind"] == first["kind"] and src["name"] == first["name"]
+    assert src["radius"] == first["radius"] and src["doppler"] == 1           # its own value, then the base value
+
+
+def test_previews_prerender_and_route():
+    """Previews render once to disk (16-bit WAV), are cached, cleaned up when stale, don't disturb the
+    studio's "difference from last render", and are served with Range support"""
+    import tempfile
+    import threading
+    import urllib.request
+    import urllib.error
+    import wave
+    from pathlib import Path
+    from echo import previews, webui
+
+    ents = previews.entries()
+    assert "scene_composition" in ents and "sound_inst_bass" in ents
+    assert not any(pid.startswith("sound_part_") for pid in ents)               # hidden sounds get no card, no preview
+    assert len(ents) == len(webui.PRESETS) + len([k for k in webui.KINDS if not k.get("hidden")])
+
+    before = webui._last_render
+    webui.render_samples({"length": 3, "reverb": {"t60": 0.5}, "sources": [{"id": "a", "kind": "ticks"}]}, track_change=False)
+    assert webui._last_render is before
+
+    old_dir = previews.PREVIEW_DIR
+    with tempfile.TemporaryDirectory() as d:
+        previews.PREVIEW_DIR = Path(d)
+        try:
+            sound = previews.get("sound_inst_bass")
+            scene = previews.get("scene_doppler")
+            with wave.open(str(sound)) as w:
+                assert (w.getnchannels(), w.getsampwidth(), w.getframerate()) == (1, 2, f_s)
+                assert 3 <= w.getnframes()/f_s <= 10.05
+            with wave.open(str(scene)) as w:
+                assert (w.getnchannels(), w.getsampwidth()) == (2, 2) and w.getnframes()/f_s >= 8
+            stamp = sound.stat().st_mtime_ns
+            assert previews.get("sound_inst_bass") == sound and sound.stat().st_mtime_ns == stamp   # cached, not rendered again
+            assert previews.get("nope") is None
+            info = previews.catalog_info()
+            assert info["sounds"]["inst_bass"]["seconds"] > 3 and "seconds" not in info["sounds"]["inst_lead"]
+            assert info["scenes"]["doppler"]["url"].startswith("/api/preview/scene_doppler?v=")
+
+            (Path(d) / "sound_inst_bass-0000000000.wav").write_bytes(b"old")      # an out-of-date preview
+            previews._clean(previews.entries())
+            assert sound.is_file() and not (Path(d) / "sound_inst_bass-0000000000.wav").exists()
+
+            server = webui._make_server(8790)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            try:
+                with urllib.request.urlopen(base + info["sounds"]["inst_bass"]["url"]) as r:
+                    body = r.read()
+                    assert r.status == 200 and r.headers["Content-Type"] == "audio/wav" and "immutable" in r.headers["Cache-Control"]
+                assert body == sound.read_bytes()
+                req = urllib.request.Request(base + "/api/preview/sound_inst_bass", headers={"Range": "bytes=10-19"})
+                with urllib.request.urlopen(req) as r:
+                    assert r.status == 206 and r.read() == body[10:20]
+                    assert r.headers["Content-Range"] == f"bytes 10-19/{len(body)}"
+                req = urllib.request.Request(base + "/api/preview/sound_inst_bass", headers={"Range": "bytes=-4"})
+                with urllib.request.urlopen(req) as r:
+                    assert r.read() == body[-4:]
+                for bad in ("/api/preview/nope", "/api/preview/..%2Fapp", "/api/preview/"):
+                    try:
+                        urllib.request.urlopen(base + bad)
+                        assert False, bad
+                    except urllib.error.HTTPError as err:
+                        assert err.code == 404, (bad, err.code)
+                import json as _json
+                with urllib.request.urlopen(base + "/api/catalog") as r:
+                    cat = _json.loads(r.read())
+                assert next(k for k in cat["kinds"] if k["id"] == "inst_bass")["preview"]["url"] == info["sounds"]["inst_bass"]["url"]
+                assert all("preview" in p for p in cat["presets"])
+                assert all("preview" not in k for k in cat["kinds"] if k.get("hidden"))
+            finally:
+                server.shutdown()
+                server.server_close()
+        finally:
+            previews.PREVIEW_DIR = old_dir
 
 
 def test_mastering():

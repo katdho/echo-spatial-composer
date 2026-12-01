@@ -15,7 +15,7 @@ import { $, S, G0, ui, PARAM_KEYS, freshState, setState, setG0 } from "./state.j
 import { say, markDirty, syncLength, renderLeft, renderRight, updateButtons } from "./controls.js";
 import { fetchScene, requestDraw } from "./scene.js";
 import { doRender, togglePlay, resetAudio, updatePlayer } from "./audio.js";
-import { go, renderSetup, renderPresetCards } from "./setup.js";
+import { go, renderSetup, renderPresetCards, prefetchPreviews } from "./setup.js";
 
 // NAVIGATION BUTTONS
 document.querySelectorAll("#steps button").forEach(b => b.addEventListener("click", () => {
@@ -89,4 +89,5 @@ $("#btn-start-over").addEventListener("click", e => {
   renderPresetCards();
   updateButtons();
   updatePlayer();
+  prefetchPreviews();      
 })();

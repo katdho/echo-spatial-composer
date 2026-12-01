@@ -17,9 +17,10 @@ Endpoints:
     POST /api/render    Render a scene and return stereo WAV audio.
     POST /api/upload    Upload an audio file.
     POST /api/probe     Check whether a sound can be loaded.
+    GET  /api/preview/<id>  Audio for a card's Preview button (pre-rendered, see previews.py).
 
 The finished composition (composition.py) is offered as the first example scene, and
-its instruments and parts as sounds, through showcase.py.
+its instruments as sounds, through showcase.py.
 """
 
 from __future__ import annotations
@@ -31,12 +32,14 @@ import time
 import uuid
 import webbrowser
 import mimetypes
+import os
+import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 import numpy as np
 import pyquist as pq
-from . import granular, mastering, showcase, sources
+from . import granular, mastering, previews, showcase, sources
 from .automation import INTERPOLATIONS, PolarPath, Curve, KeyframePath
 from .engine import DelaySettings, Echo, ReverbSettings
 from .spatial import Flyby, Orbit, Oscillate, Propagation, Room, Spiral, Static
@@ -127,7 +130,16 @@ KINDS = [
         blurb="A sound fetched by Freesound id.",
         defaults=dict(motion="Orbit", x=0, y=0, radius=3.5, speed=0.08, send=0.3))
 ]
-KINDS += showcase.kinds()          # composition parts and instruments, if composition.py is present
+KINDS += showcase.kinds()          # composition instruments and parts, if composition.py is present
+if showcase.available():
+    # "Build your own" shows each instrument once. These built-in plucked strings and the bass
+    # and cloud are the same instruments as the composition's harp, bass and string cloud, so
+    # they are hidden from the cards. They stay in the catalog because the example scenes use them.
+    for _k in KINDS:
+        if _k["id"] in ("arpeggio", "counter", "drone", "bells", "note", "bass", "grains"):
+            _k["hidden"] = True
+        elif _k["id"] == "ticks":
+            _k["group"] = showcase.GROUP
 KIND_BY_ID = {kind["id"]: kind for kind in KINDS}
 PRESETS = [
     dict(id="doppler",
@@ -205,6 +217,32 @@ PRESETS = [
 if showcase.available():
     PRESETS.insert(0, showcase.preset())
 
+# The browser's starting values (js/state.js: BASE, ROOM0, REVERB0, DELAY0). tests.py checks they match.
+BASE = dict(motion="Static", x=0, y=3, radius=4, speed=0.08, pass_time=6, start=0, gain=0, send=0.3,
+            doppler=1, rolloff=1, air=1, shadow=1)
+ROOM0 = dict(enabled=True, width=12, depth=10, absorption=0.35)
+REVERB0 = dict(enabled=True, kind="fdn", t60=2.5, damping=0.25, size=1, predelay=0.02, level_db=-6)
+DELAY0 = dict(enabled=False, time=0.375, feedback=0.45, level_db=-8)
+
+
+def expand_preset(p: dict) -> dict:
+    """An example scene as the full scene state the browser would send to /api/render.
+
+    Same merge as the browser (js/setup.js loadPreset and js/state.js newSource): each source
+    is BASE, then its sound's defaults, then the preset's own values."""
+    state = dict(
+        length=p["length"], room={**ROOM0, **p.get("room", {})}, reverb={**REVERB0, **p.get("reverb", {})},
+        delay={**DELAY0, **p.get("delay", {})}, automation=json.loads(json.dumps(p.get("automation", {}))),
+        master=bool(p.get("master")), sources=[])
+    for i, d in enumerate(p["sources"]):
+        d = json.loads(json.dumps(d))
+        kind, name, arg = d.pop("kind"), d.pop("name", ""), d.pop("arg", "")
+        defaults = KIND_BY_ID.get(kind, {}).get("defaults", {})
+        state["sources"].append({"id": f"{p['id']}-{i}", "kind": kind, "arg": arg,
+                                 "name": name or KIND_BY_ID.get(kind, {}).get("label", kind),
+                                 **BASE, **defaults, **d})
+    return state
+
 _audio_cache: dict = {}
 _cache_lock = threading.Lock()
 _uploads: dict[str, tuple[Path, str]] = {}
@@ -259,6 +297,8 @@ def make_audio(kind: str, arg: str = "", settings: dict | None = None):
         audio = granular.grain_cloud(bells, 24.0, **gp)      # 24 s so the loop is not obvious
     elif kind.startswith("part_"):
         audio = showcase.make(kind, arg)
+    elif kind.startswith("inst_"):
+        audio = showcase.make_instrument(kind, lambda k, a: make_audio(k, a)[0])
     elif kind == "file":
         if arg not in _uploads:
             raise ValueError("That uploaded file is no longer available. Upload it again.")
@@ -457,6 +497,38 @@ def _load_check(kind: str, arg: str) -> dict:
         "seconds": round(len(source.audio)/engine.fs, 2),
     }
 
+def render_samples(state: dict, track_change: bool = True):
+    """Render a scene exactly as "Render and play" does: (samples, sample rate, change, seconds taken).
+
+    `change` is how much the audio differs from the previous render ("" for the first). Pre-rendering
+    the card previews passes track_change=False so it can't disturb that comparison."""
+    global _last_render
+    with _render_lock:
+        start_time = time.time()
+        engine, length = build_echo(state)
+        if not engine.sources:
+            raise ValueError("Add at least one sound first")
+        if state.get("master"):
+            # same final polish as composition.py: soft clip, 9 kHz low-pass, fades, -1 dBFS
+            audio = mastering.master(engine.render(length), lowpass_hz=9000.0, drive=1.6, fade_out=2.0)
+            samples = np.asarray(audio.samples, dtype=np.float64)
+        else:
+            raw = engine.render(length, normalize=False)
+            samples = raw.samples*4.0
+            peak = float(np.abs(samples).max())
+            if peak > 0.95:
+                samples *= 0.95/peak
+        change = ""
+        if track_change:
+            if _last_render is not None:
+                n = min(len(_last_render), len(samples))
+                reference_rms = float(np.sqrt(np.mean(_last_render[:n] ** 2))) + 1e-12
+                difference_rms = float(np.sqrt(np.mean((samples[:n] - _last_render[:n]) ** 2)))
+                change = f"{difference_rms / reference_rms:.4f}"
+            _last_render = samples.astype(np.float32)
+        return samples, engine.fs, change, time.time() - start_time
+
+
 class Handler(BaseHTTPRequestHandler):
     """Handle requests from the ECHO browser control panel"""
     server_version = "ECHO/1.0"
@@ -470,8 +542,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        for key, value in (extra or {}).items():
+        extra = extra or {}
+        if "Cache-Control" not in extra:
+            self.send_header("Cache-Control", "no-store")
+        for key, value in extra.items():
             self.send_header(key, str(value))
         self.end_headers()
         self.wfile.write(body)
@@ -497,7 +571,11 @@ class Handler(BaseHTTPRequestHandler):
         """Serve the control panel, static assets, or sound catalog."""
         path = urlparse(self.path).path
         if path == "/api/catalog":
-            self._json({"kinds": KINDS, "presets": PRESETS})
+            self._json(self._catalog())
+            return
+
+        if path.startswith("/api/preview/"):
+            self._preview(path[len("/api/preview/"):])
             return
 
         if path in ("/", "/index.html"):
@@ -518,6 +596,40 @@ class Handler(BaseHTTPRequestHandler):
             file_path.suffix.lower(),
             mimetypes.guess_type(str(file_path))[0] or "application/octet-stream")
         self._send(200, file_path.read_bytes(), content_type)
+
+    def _catalog(self) -> dict:
+        """The sounds and example scenes, each with its Preview audio (url, and length once rendered)"""
+        info = previews.catalog_info()
+        return {"kinds": [dict(k, preview=info["sounds"][k["id"]]) if k["id"] in info["sounds"] else k for k in KINDS],
+                "presets": [dict(p, preview=info["scenes"][p["id"]]) if p["id"] in info["scenes"] else p for p in PRESETS]}
+
+    def _preview(self, pid: str):
+        """Send a card's preview audio, with Range support so the audio element can seek.
+        It is rendered now if it isn't on disk yet. Its URL carries a fingerprint (?v=), so the
+        browser may keep it for good."""
+        if not re.fullmatch(r"[A-Za-z0-9_]+", pid):
+            return self._error("Not found", 404)
+        try:
+            file_path = previews.get(pid)
+        except Exception as exc:
+            return self._error(f"{type(exc).__name__}: {exc}", 500)
+        if file_path is None:
+            return self._error("Not found", 404)
+        data = file_path.read_bytes()
+        total = len(data)
+        extra = {"Accept-Ranges": "bytes", "Cache-Control": "public, max-age=31536000, immutable"}
+        m = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", "").strip())
+        if m and (m.group(1) or m.group(2)):
+            if m.group(1):
+                start = int(m.group(1))
+                end = min(int(m.group(2)), total - 1) if m.group(2) else total - 1
+            else:                                           # "bytes=-N": the last N bytes
+                start, end = max(0, total - int(m.group(2))), total - 1
+            if start >= total or start > end:
+                return self._send(416, b"", "audio/wav", {**extra, "Content-Range": f"bytes */{total}"})
+            return self._send(206, data[start:end + 1], "audio/wav",
+                              {**extra, "Content-Range": f"bytes {start}-{end}/{total}"})
+        self._send(200, data, "audio/wav", extra)
 
     def do_POST(self):
         """Handle scene, render, upload, and sound-check requests"""
@@ -547,39 +659,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def _render(self, state):
         """Build a scene, render it, and return the resulting WAV file"""
-        with _render_lock:
-            start_time = time.time()
-            engine, length = build_echo(state)
-            if not engine.sources:
-                raise ValueError("Add at least one sound first")
-            if state.get("master"):
-                # same final polish as composition.py: soft clip, 9 kHz low-pass, fades, -1 dBFS
-                audio = mastering.master(engine.render(length), lowpass_hz=9000.0, drive=1.6, fade_out=2.0)
-                samples = np.asarray(audio.samples, dtype=np.float64)
-            else:
-                raw = engine.render(length, normalize=False)
-                samples = raw.samples*4.0
-                peak = float(np.abs(samples).max())
-                if peak > 0.95:
-                    samples *= 0.95/peak
-                audio = pq.Audio(samples.astype(np.float32), engine.fs)
-            global _last_render
-            change = ""
-            if _last_render is not None:
-                n = min(len(_last_render), len(samples))
-                reference_rms = float(
-                    np.sqrt(np.mean(_last_render[:n] ** 2))) + 1e-12
-                difference_rms = float(
-                    np.sqrt(np.mean((samples[:n] - _last_render[:n]) ** 2)))
-                change = f"{difference_rms / reference_rms:.4f}"
-            _last_render = samples.astype(np.float32)
-            with tempfile.TemporaryDirectory() as directory:
-                wav_path = Path(directory) / "echo.wav"
-                audio.write(str(wav_path))
-                data = wav_path.read_bytes()
+        samples, fs, change, seconds = render_samples(state, track_change=True)
+        audio = pq.Audio(samples.astype(np.float32), fs)
+        with tempfile.TemporaryDirectory() as directory:
+            wav_path = Path(directory) / "echo.wav"
+            audio.write(str(wav_path))
+            data = wav_path.read_bytes()
         self._send(200, data, "audio/wav",
             {"X-Duration": f"{audio.duration:.2f}",
-             "X-Render-Seconds": f"{time.time() - start_time:.1f}",
+             "X-Render-Seconds": f"{seconds:.1f}",
              "X-Change": change})
 
     def _upload(self):
@@ -627,16 +715,36 @@ def _start_warm_up():
     """Pre-render the composition's parts in the background so the first Render is quick.
     On by default on your own computer. Off on Render (the cached audio is a few hundred MB);
     ECHO_WARM=1 or 0 overrides either way."""
-    import os
     default = "0" if "PORT" in os.environ else "1"
     if showcase.available() and os.environ.get("ECHO_WARM", default) == "1":
         threading.Thread(target=showcase.warm_up, daemon=True).start()
+
+
+def _prepare_previews(wait: bool = True):
+    """Render the Preview audio for every card (previews.py) so it plays instantly.
+
+    ECHO_PRERENDER: "wait" finishes before the server is announced, which is the default on your
+    own computer, so the page never opens before its previews exist (the first run takes a while,
+    later runs find them on disk). "bg" renders in the background, the default on Render, which
+    wants the port open quickly; a card whose preview isn't ready yet is rendered when it is asked
+    for. "0" skips it, and every preview is rendered on first use."""
+    mode = os.environ.get("ECHO_PRERENDER", "wait" if wait and "PORT" not in os.environ else "bg")
+    if mode == "0":
+        return
+    if mode == "wait":
+        try:
+            previews.run_cli()
+        except Exception as exc:                  # never stop the app over previews: they render on first use
+            print(f"  Couldn't prepare previews ({type(exc).__name__}: {exc}). They will render when first used.\n")
+        return
+    threading.Thread(target=previews.ensure_all, daemon=True).start()
 
 
 def launch(port: int = 8765, open_browser: bool = True, host: str = "127.0.0.1",
             find_free_port: bool = True) -> None:
     """Run the control panel until interrupted w/ Ctrl+C"""
     server = _make_server(port, host, find_free_port)
+    _prepare_previews()
     _start_warm_up()
     actual_port = server.server_address[1]
 
@@ -655,6 +763,7 @@ def launch(port: int = 8765, open_browser: bool = True, host: str = "127.0.0.1",
 def serve_background(port: int = 8765) -> str:
     """Start the control panel in a background thread and return its URL."""
     server = _make_server(port)
+    _prepare_previews(wait=False)
     _start_warm_up()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return f"http://127.0.0.1:{server.server_address[1]}/"

@@ -5,7 +5,7 @@ import { $, h, S, ui, colorOf, ROOM0, REVERB0, DELAY0, setState, setG0, newSourc
 import { say, markDirty, updateStatus, updateButtons, renderLeft, renderRight, showHint, syncLength } from "./controls.js";
 import { fetchScene, requestDraw, draw } from "./scene.js";
 import { updatePlayer, resetAudio } from "./audio.js";
-import { preview, stopPreview } from "./preview.js";
+import { preview, stopPreview, previewButton, prefetch } from "./preview.js";
 
 /* ------------------------------------------------------------------ sources */
 export function addSource(kind, over = {}, arg = "", name = "") {
@@ -45,6 +45,28 @@ export function go(v) {
   updatePlayer();
 }
 
+/* ------------------------------------------------------------------ cards */
+/* A card: the whole card picks the sound or example (card-main); the Preview button sits on the card
+   too, as its own button (never a button inside a button). `previewKey` ("sound:id" / "scene:id")
+   names its audio; `info` is { url, seconds? } from the catalog, or missing when there is no preview. */
+function card({ title, blurb, onPick, count = 0, visual = null, previewKey = "", info = null }) {
+  return h("div", { class: "card" },
+    count ? h("i", { class: "count", text: String(count) }) : null,
+    h("button", { class: "card-main", type: "button", onclick: onPick }, visual, h("b", { text: title }), h("span", { text: blurb })),
+    info ? previewButton(previewKey, info, title) : null);
+}
+
+/* Fetch every card's preview audio right away, in the order people reach for it: the short sounds,
+   then the example scenes, the long full composition last. The server rendered them before the page loaded. */
+export function prefetchPreviews() {
+  const { kinds, presets } = ui.catalog;
+  const items = [
+    ...kinds.filter(k => !k.hidden && k.preview).map(k => ({ id: "sound:" + k.id, url: k.preview.url })),
+    ...presets.filter(p => p.preview).sort((a, b) => a.length - b.length).map(p => ({ id: "scene:" + p.id, url: p.preview.url }))
+  ];
+  return prefetch(items);
+}
+
 /* ------------------------------------------------------------------ setup screen */
 export function renderSetup() {
   const kg = $("#kind-grid");
@@ -53,8 +75,8 @@ export function renderSetup() {
   for (const k of ui.catalog.kinds.filter(k => !k.hidden)) {
     if (k.group && k.group !== group) kg.append(h("h3", { class: "kind-group", text: k.group }));
     group = k.group || null;
-    const n = S.sources.filter(s => s.kind === k.id).length;
-    kg.append(h("button", { class: "card", onclick: () => { addSource(k.id); renderSetup(); } }, n ? h("i", { class: "count", text: String(n) }) : null, h("b", { text: k.label }), h("span", { text: k.blurb })));
+    kg.append(card({ title: k.label, blurb: k.blurb, count: S.sources.filter(s => s.kind === k.id).length,
+      onPick: () => { addSource(k.id); renderSetup(); }, previewKey: "sound:" + k.id, info: k.preview }));
   }
   renderSetupBar();
 }
@@ -99,9 +121,7 @@ export function renderPresetCards() {
   for (const p of ui.catalog.presets) {
     const cv = h("canvas", { width: 460, height: 200, "aria-hidden": "true" });
     const st = presetState(p);
-    grid.append(h("div", { class: "card-wrap" },
-      h("button", { class: "card", onclick: () => loadPreset(p) }, cv, h("b", { text: p.label }), h("span", { text: p.blurb })),
-      h("button", { class: "btn preview-btn", title: "Render this example and listen here", text: "▶ Preview", onclick: () => preview(st, p.label) })));
+    grid.append(card({ title: p.label, blurb: p.blurb, visual: cv, onPick: () => loadPreset(p), previewKey: "scene:" + p.id, info: p.preview }));
     fetch("/api/scene", { method: "POST", body: JSON.stringify(st, stripDef) }).then(r => r.json()).then(j => drawMini(cv, st, j.paths)).catch(() => {});
   }
 }
@@ -157,12 +177,14 @@ export function openAdd() {
   for (const k of ui.catalog.kinds.filter(k => !k.hidden)) {
     if (k.group && k.group !== group) g.append(h("h3", { class: "kind-group", text: k.group }));
     group = k.group || null;
-    g.append(h("button", { class: "card", onclick: () => { addSource(k.id); renderLeft(); requestDraw(); say(`Added ${S.sources[ui.sel].name}.`); dlg.close(); } }, h("b", { text: k.label }), h("span", { text: k.blurb })));
+    g.append(card({ title: k.label, blurb: k.blurb, previewKey: "sound:" + k.id, info: k.preview,
+      onPick: () => { addSource(k.id); renderLeft(); requestDraw(); say(`Added ${S.sources[ui.sel].name}.`); dlg.close(); } }));
   }
   dlg.showModal();
 }
 
 $("#dlg-close").addEventListener("click", () => dlg.close());
+dlg.addEventListener("close", stopPreview);
 
 /* ------------------------------------------------------------------ preview player */
 $("#btn-preview").addEventListener("click", () => preview(S, "your sounds"));

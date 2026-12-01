@@ -6,12 +6,17 @@ This module exposes it to the browser UI in three ways:
   preset()    the whole piece as one finished scene ("Option 1"), every part a
               separate source with its position, reverb send, and gain/send
               keyframes, so any of them can be changed on the map
-  kinds()     one card per unique instrument/part under "Build your own", in one group
-  make(...)   the audio behind those cards
+  kinds()     the sounds: "inst_*" (one card per unique instrument under "Build your own",
+              a pure clip with no silence) and "part_*" (the full-length parts, hidden, used
+              only by the full-composition scene)
+  make(...)   the audio behind them
 
-Every sound ("part_*") plays the real material from the composition. Alternate takes of a
-voice that is already offered (the octave horn, the right guitar, the tremolo strings) are
-catalog entries marked `hidden`: the full-composition scene uses them, the cards do not show them.
+An "inst_*" sound is cut from the real composition material by clips.pure_clip(): the stretch
+where the instrument is actually playing, with the rests and the silence before and after
+removed, so every instrument appears exactly once and every card is pure sound. The "part_*"
+sounds keep their silences because they have to line up with the rest of the 75 s piece.
+Alternate takes of a voice (the octave horn, the right guitar, the tremolo strings) are
+`hidden` as well.
 
 If composition.py cannot be imported, available() is False and the panel simply
 leaves these out.
@@ -32,7 +37,7 @@ _state: dict = {}
 STILL = dict(doppler=0, air=0.5)       # same propagation settings as composition.build_scene()
 GENTLE = dict(doppler=0, air=1.5)
 
-GROUP = "Instruments and parts from the composition (75 s of real material)"
+GROUP = "Instruments (one of each, pure sound)"
 
 # One row per part of the piece. `stem` is composition.STEM_NAMES; `gain` is the
 # fixed level used when the part has no gain keyframes (see composition.GAIN_BARS).
@@ -85,6 +90,43 @@ PARTS = [
 ]
 PART_BY_ID = {p["id"]: p for p in PARTS}
 
+# One row per unique instrument offered under "Build your own". `part` is the PARTS id (or
+# "cloud" / "riser") the clip is cut from. Only one take of each voice: no second guitar, no
+# octave horn, no tremolo (those are the same instruments again).
+INSTRUMENTS = [
+    dict(id="lead", part="lead", label="Lead synth", loop=True,
+         blurb="A bright, slightly detuned lead with a slow vibrato."),
+    dict(id="violins", part="violins", label="Violins", loop=True,
+         blurb="Bowed strings playing in thirds and sixths."),
+    dict(id="flute", part="flute", label="Flute", loop=True,
+         blurb="Short, airy flute notes."),
+    dict(id="horns", part="horns", label="French horns", loop=True,
+         blurb="Warm brass chords."),
+    dict(id="cello", part="cello", label="Cello", loop=True,
+         blurb="Low, dark bowed strings."),
+    dict(id="spiccato", part="ostinato", label="Spiccato strings", loop=True,
+         blurb="Short, bouncing bowed strings."),
+    dict(id="pad", part="pad", label="String pad", loop=True,
+         blurb="Slow, wide string chords that swell and hold."),
+    dict(id="choir", part="choir", label="Choir", loop=True,
+         blurb="Soft \"ah\" voices."),
+    dict(id="harp", part="harp", label="Harp", loop=True,
+         blurb="Plucked strings ringing out one after another."),
+    dict(id="guitar", part="guitar_l", label="Distorted guitar", loop=True,
+         blurb="Heavy power chords and palm-muted chugs."),
+    dict(id="bass", part="bass", label="Bass", loop=True,
+         blurb="Punchy low notes that anchor a scene."),
+    dict(id="drums", part="drums", label="Percussion", loop=True,
+         blurb="Kick, toms, snare, hi-hats and crashes."),
+    dict(id="cloud", part="cloud", label="Granular string cloud", loop=True,
+         blurb="Hundreds of tiny grains of string chords, shimmering."),
+    dict(id="riser", part="riser", label="Noise riser", loop=False,
+         blurb="Filtered noise sweeping upward. Good for a fly-by."),
+]
+INSTRUMENT_BY_ID = {i["id"]: i for i in INSTRUMENTS}
+CLOUD_DEFAULTS = dict(motion="Orbit", x=0, y=0, radius=6, speed=0.1, gain=-7, send=0.82, **GENTLE)
+RISER_DEFAULTS = dict(motion="Flyby", x=0, y=3, radius=30, pass_time=6.5, gain=-9.5, send=0.38)
+
 # ---------------------------------------------------------------------------- loading
 
 
@@ -126,24 +168,31 @@ def _defaults(spec):
 
 
 def kinds() -> list:
-    """Catalog entries (same shape as webui.KINDS): one per unique sound, plus hidden alternates"""
+    """Catalog entries (same shape as webui.KINDS).
+
+    "inst_*": one visible card per unique instrument, a pure clip with no silence.
+    "part_*": the full-length parts the full-composition scene is built from, all hidden."""
     if not available():
         return []
     out = []
+    for i in INSTRUMENTS:
+        if i["part"] == "cloud":
+            d = dict(CLOUD_DEFAULTS)
+        elif i["part"] == "riser":
+            d = dict(RISER_DEFAULTS)
+        else:
+            d = _defaults(PART_BY_ID[i["part"]])
+        out.append(dict(id="inst_" + i["id"], label=i["label"], group=GROUP, loop=i["loop"],
+                        blurb=i["blurb"], defaults=d))
     for p in PARTS:
-        k = dict(id="part_" + p["id"], label=p.get("card", p["label"]), group=GROUP, loop=False,
-                 blurb=p["blurb"], defaults=_defaults(p))
-        if p.get("hidden"):
-            k["hidden"] = True
-        out.append(k)
-    out.append(dict(
-        id="part_cloud", label="Granular string cloud", group=GROUP, loop=False,
-        blurb="The bridge's grains of string chords. Start it at 32 s to hear it where it belongs.",
-        defaults=dict(motion="Orbit", x=0, y=0, radius=6, speed=0.1, gain=-7, send=0.82, **GENTLE)))
-    out.append(dict(
-        id="part_riser", label="Noise riser", group=GROUP, loop=False,
-        blurb="Filtered noise that sweeps up and across the room. Four bars long.",
-        defaults=dict(motion="Flyby", x=0, y=3, radius=30, pass_time=6.5, gain=-9.5, send=0.38)))
+        out.append(dict(id="part_" + p["id"], label=p.get("card", p["label"]), group=GROUP, loop=False,
+                        hidden=True, blurb=p["blurb"], defaults=_defaults(p)))
+    out.append(dict(id="part_cloud", label="Granular string cloud", group=GROUP, loop=False, hidden=True,
+                    blurb="The bridge's grains of string chords. Start it at 32 s to hear it where it belongs.",
+                    defaults=dict(CLOUD_DEFAULTS)))
+    out.append(dict(id="part_riser", label="Noise riser", group=GROUP, loop=False, hidden=True,
+                    blurb="Filtered noise that sweeps up and across the room. Four bars long.",
+                    defaults=dict(RISER_DEFAULTS)))
     return out
 
 
@@ -201,6 +250,23 @@ def preset() -> dict | None:
 
 
 # ---------------------------------------------------------------------------- audio
+
+
+def make_instrument(kind: str, load):
+    """A pq.Audio for an "inst_*" kind: the instrument's part with the silence cut out.
+
+    `load(kind, arg)` returns the part's audio (webui.make_audio, so the full-length part is
+    cached and shared with the full-composition scene)."""
+    from .clips import pure_clip
+    c = _composition()
+    if c is None:
+        raise ValueError("composition.py was not found next to the echo folder")
+    key = kind.split("_", 1)[1]
+    if key not in INSTRUMENT_BY_ID:
+        raise ValueError(f"Unknown instrument '{kind}'.")
+    part = INSTRUMENT_BY_ID[key]["part"]
+    full = load("part_" + part, "4:5" if part == "riser" else "")
+    return c._audio(pure_clip(full.as_mono().samples[:, 0], full.sample_rate))
 
 
 def make(kind: str, arg: str = ""):

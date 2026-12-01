@@ -55,7 +55,9 @@ h1,h2,h3,p{margin:0}
 .setup h2+p{color:var(--muted);margin-bottom:14px}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;text-align:left;display:flex;flex-direction:column;gap:6px;position:relative}
-.card:hover{border-color:#43507a;background:var(--panel2)}
+.card:hover,.card:focus-within{border-color:#43507a;background:var(--panel2)}
+/* the whole card is one button (the sound or example); the Preview button below it is a second, separate one */
+.card-main{flex:1;display:flex;flex-direction:column;gap:6px;width:100%;padding:0;margin:0;border:0;border-radius:8px;background:none;text-align:left;cursor:pointer}
 .card b{font-weight:650}
 .card span{color:var(--muted);font-size:13px}
 .card canvas{width:100%;height:96px;border-radius:8px;background:#0c101c;margin-bottom:4px;display:block}
@@ -172,9 +174,13 @@ dialog .cards{grid-template-columns:1fr 1fr}
 .cards .kind-group{grid-column:1/-1;margin:14px 0 0;font-size:.8rem;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted,#9aa3b8)}
 .cards .kind-group:first-child{margin-top:0}
 
-.card-wrap{display:flex;flex-direction:column;gap:8px}
-.card-wrap .card{flex:1}
-.card-wrap .preview-btn{align-self:flex-start}
+/* Preview button on a card: the fill is the playback position */
+.card-play{align-self:flex-start;margin-top:8px;min-width:112px;display:inline-flex;align-items:center;gap:8px;padding:5px 12px 5px 10px;border-radius:999px;border:1px solid var(--line);background:var(--bg);color:var(--text);font-size:13px;position:relative;overflow:hidden;isolation:isolate}
+.card-play::before{content:"";position:absolute;inset:0;width:var(--pct,0%);background:rgba(255,207,107,.22);z-index:-1}
+.card-play:hover{border-color:var(--gold)}
+.card-play .dur{margin-left:auto;padding-left:6px;color:var(--muted);font-variant-numeric:tabular-nums;font-size:12px}
+.card-play.playing{border-color:var(--gold);color:var(--gold)}
+.card-play.loading{opacity:.7;cursor:progress}
 .mini{display:flex;align-items:center;gap:10px;flex:1 1 260px;min-width:220px}
 .mini[hidden]{display:none}
 .mini .play{width:30px;height:30px;border-radius:50%;border:1px solid var(--line);background:var(--panel2);display:grid;place-items:center;flex:none}

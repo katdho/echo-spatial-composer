@@ -8,6 +8,12 @@ Options:
     --port 9000
     --no-browser
 
+Preview buttons: every card on step 1 has one, and it plays audio that was rendered before
+the page opened. The first run renders it (a minute or two) and keeps it in src/previews/,
+so later runs start straight away. `python src/prerender.py` does the same step on its own
+(for example in a deploy's build command). ECHO_PRERENDER=bg renders in the background
+instead (the default on Render), and ECHO_PRERENDER=0 turns it off.
+
 On Render, automatically uses the assigned PORT, binds to
 0.0.0.0, and does not attempt to open a browser.
 """
