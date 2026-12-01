@@ -5,6 +5,7 @@ import { $, h, S, ui, colorOf, ROOM0, REVERB0, DELAY0, setState, setG0, newSourc
 import { say, markDirty, updateStatus, updateButtons, renderLeft, renderRight, showHint, syncLength } from "./controls.js";
 import { fetchScene, requestDraw, draw } from "./scene.js";
 import { updatePlayer, resetAudio } from "./audio.js";
+import { preview, stopPreview } from "./preview.js";
 
 /* ------------------------------------------------------------------ sources */
 export function addSource(kind, over = {}, arg = "", name = "") {
@@ -28,6 +29,7 @@ export function removeSource(i) {
 /* ------------------------------------------------------------------ navigation */
 export function go(v) {
   ui.view = v;
+  if (v === 1) stopPreview();
   $("#setup").hidden = v !== 0;
   $("#studio").hidden = v !== 1;
   if (v === 1) {
@@ -63,6 +65,8 @@ export function renderSetupBar() {
   if (!S.sources.length) c.append(h("span", { class: "empty", text: "No sounds yet. Click one above or open a demo." }));
   S.sources.forEach((s, i) => c.append(h("span", { class: "chip", style: `--c:${colorOf(i)}` }, h("i"), s.name, h("button", { "aria-label": `Remove ${s.name}`, text: "✕", onclick: () => { removeSource(i); renderSetup(); } }))));
   $("#btn-build").disabled = !S.sources.length;
+  $("#btn-preview").dataset.empty = S.sources.length ? "0" : "1";
+  $("#btn-preview").disabled = !S.sources.length;
   $("#btn-build").textContent = ui.built ? "Back to scene" : "Build scene";
   updateButtons();
 }
@@ -83,7 +87,8 @@ export function loadPreset(p) {
 }
 
 function presetState(p) {
-  const st = { length: p.length, sources: [], room: { ...ROOM0, ...p.room } };
+  const st = { length: p.length, sources: [], room: { ...ROOM0, ...p.room }, reverb: { ...REVERB0, ...p.reverb }, delay: { ...DELAY0, ...p.delay },
+    automation: JSON.parse(JSON.stringify(p.automation || {})), master: !!p.master };
   for (const d of p.sources) { const { kind, name, arg, ...over } = d; st.sources.push(newSource(kind, over, arg || "", name)); }
   return st;
 }
@@ -93,8 +98,10 @@ export function renderPresetCards() {
   grid.replaceChildren();
   for (const p of ui.catalog.presets) {
     const cv = h("canvas", { width: 460, height: 200, "aria-hidden": "true" });
-    grid.append(h("button", { class: "card", onclick: () => loadPreset(p) }, cv, h("b", { text: p.label }), h("span", { text: p.blurb })));
     const st = presetState(p);
+    grid.append(h("div", { class: "card-wrap" },
+      h("button", { class: "card", onclick: () => loadPreset(p) }, cv, h("b", { text: p.label }), h("span", { text: p.blurb })),
+      h("button", { class: "btn preview-btn", title: "Render this example and listen here", text: "▶ Preview", onclick: () => preview(st, p.label) })));
     fetch("/api/scene", { method: "POST", body: JSON.stringify(st, stripDef) }).then(r => r.json()).then(j => drawMini(cv, st, j.paths)).catch(() => {});
   }
 }
@@ -156,6 +163,9 @@ export function openAdd() {
 }
 
 $("#dlg-close").addEventListener("click", () => dlg.close());
+
+/* ------------------------------------------------------------------ preview player */
+$("#btn-preview").addEventListener("click", () => preview(S, "your sounds"));
 
 /* ------------------------------------------------------------------ file uploads and Freesound */
 async function uploadFile(f) {

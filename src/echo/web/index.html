@@ -72,12 +72,23 @@ Interface behavior is defined in js/ (entry point: js/app.js) -->
     <div class="setup-bar-in">
       <div class="chips" id="chips"></div>
 
+      <div class="mini" id="mini" hidden>
+        <button class="play" id="mini-play" disabled aria-label="Play preview">
+          <svg width="14" height="14" viewBox="0 0 14 14" id="mini-ico"><path d="M3 1.5v11l9-5.5z" fill="currentColor"/></svg>
+        </button>
+        <input type="range" id="mini-scrub" min="0" max="1" step="0.01" value="0" disabled aria-label="Preview position">
+        <span id="mini-time"></span>
+        <span class="mini-label" id="mini-label"></span>
+      </div>
+      <p class="mini-status" id="mini-status" role="status"></p>
+
       <label class="len">
         Length
         <input type="range" id="len-setup" min="3" max="90" step="1" aria-label="Render length in seconds">
         <output id="len-setup-out"></output>
       </label>
 
+      <button class="btn" id="btn-preview" data-empty="1" disabled title="Render your chosen sounds and listen here, without leaving this step">Preview sounds</button>
       <button class="btn primary big" id="btn-build" disabled>Build scene</button>
     </div>
   </div>

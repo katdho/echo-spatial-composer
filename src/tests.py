@@ -174,7 +174,7 @@ def test_ping_pong_alternates():
 
 
 def test_showcase_scene_and_catalog():
-    """The full composition is the first example scene; its parts and instruments are
+    """The full composition is the first example scene; its instruments and parts are
     catalog sounds, and the scene uses only sounds the catalog can make"""
     import composition as C
     from echo import showcase, webui
@@ -183,15 +183,17 @@ def test_showcase_scene_and_catalog():
     assert p["id"] == "composition" and p["master"] and len(p["sources"]) <= webui.MAX_SOURCES
     ids = {k["id"] for k in webui.KINDS}
     assert all(s["kind"] in ids for s in p["sources"])
-    assert {"part_lead", "part_cloud", "part_riser", "inst_harp", "inst_drums"} <= ids
+    assert {"part_lead", "part_cloud", "part_riser", "part_harp"} <= ids
+    # one group, and one visible card per voice: alternate takes are hidden, not repeated
+    shown = [k for k in webui.KINDS if k.get("group") and not k.get("hidden")]
+    assert {k["group"] for k in shown} == {showcase.GROUP} and len(shown) == len({k["label"] for k in shown})
+    assert {"part_octave_horn", "part_guitar_r", "part_tremolo"} <= {k["id"] for k in webui.KINDS if k.get("hidden")}
+    assert not any(k["id"].startswith("inst_") for k in webui.KINDS)
     # the keyframes come from the same tables composition.build_scene() uses
     lead = next(s for s in p["sources"] if s["kind"] == "part_lead")
     assert [pt[1] for pt in lead["automation"]["gain"]] == [v for _, v in C.GAIN_BARS["lead"]]
     cloud = next(s for s in p["sources"] if s["kind"] == "part_cloud")
     assert abs(cloud["start"] - 20*C.BAR) < 1e-6 and len(cloud["path"]) > 50
-    # an instrument loop is exactly four bars so that it repeats cleanly
-    audio, _ = webui.make_audio("inst_bass")
-    assert abs(len(audio.samples)/C.FS - 4*C.BAR) < 1e-3 and audio.peak_amplitude > 0.1
 
 
 def test_web_panel_backend():

@@ -19,7 +19,7 @@ Endpoints:
     POST /api/probe     Check whether a sound can be loaded.
 
 The finished composition (composition.py) is offered as the first example scene, and
-its parts and instruments as sounds, through showcase.py.
+its instruments and parts as sounds, through showcase.py.
 """
 
 from __future__ import annotations
@@ -257,7 +257,7 @@ def make_audio(kind: str, arg: str = "", settings: dict | None = None):
         chord = [(0.0, "A3", 4.0), (0.3, "E4", 4.0), (0.6, "C5", 4.0), (1.0, "G5", 4.0)]
         bells = sources.pluck_line(chord, t60=3.5, damping=0.2, pick_position=0.1)
         audio = granular.grain_cloud(bells, 24.0, **gp)      # 24 s so the loop is not obvious
-    elif kind.startswith(("part_", "inst_")):
+    elif kind.startswith("part_"):
         audio = showcase.make(kind, arg)
     elif kind == "file":
         if arg not in _uploads:
