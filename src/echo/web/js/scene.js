@@ -3,8 +3,10 @@ drawing, source paths, and drag-to-move interaction */
 
 import { $, S, ui, colorOf, payload } from "./state.js";
 import { markDirty, showHint, renderLeft } from "./controls.js";
-import { audio } from "./audio.js";
+import { audio, headTime } from "./audio.js";
 import { drawLanes, drawKeyframes, scrubTime } from "./automation.js";
+import { drawSched } from "./scheduler.js";
+import { activeAt } from "./timeline.js";
 
 /* ------------------------------------------------------------------ scene data */
 let sceneBusy = false;
@@ -17,6 +19,7 @@ export async function fetchScene() {
     const r = await fetch("/api/scene", { method: "POST", body: payload() });
     const j = await r.json();
     if (j.paths) ui.paths = j.paths;
+    if (j.schedule) ui.schedule = j.schedule;
   } catch (e) { /* Server stopped: the status line reports it on render. */ }
   sceneBusy = false;
   if (scenePending) { scenePending = false; fetchScene(); }
@@ -65,8 +68,9 @@ export function posAt(s, t) {
   return [p.x[i] + (p.x[j] - p.x[i]) * u, p.y[i] + (p.y[j] - p.y[i]) * u];
 }
 
-// While the Position editor has a time cursor and nothing is playing, sounds are shown at the cursor time
-const playT = () => { const e = scrubTime(); return e !== null && audio.paused ? e : (ui.rendered ? audio.currentTime : 0); };
+// The moment the map shows: the Position editor's time cursor while nothing is playing, else the playhead
+// (the same one the arrangement draws, see audio.js headTime)
+const playT = () => { const e = scrubTime(); return e !== null && audio.paused ? e : headTime(); };
 
 function resizeCanvas() {
   const dpr = window.devicePixelRatio || 1;
@@ -78,6 +82,7 @@ function resizeCanvas() {
 export function draw() {
   if (ui.view !== 1) return;
   drawLanes();
+  drawSched();
   const { w, h: hh, dpr } = resizeCanvas();
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, hh);
@@ -135,15 +140,17 @@ export function draw() {
   ctx.textAlign = "right";
   ctx.fillText("right", w - 8, v.cy - 12);
 
-  // sources and their paths
+  // sources and their paths. Only the sounds playing at this moment are drawn solid: one that has
+  // not come in yet, has stopped, or is switched off is a faint, grey ghost (still draggable)
   const t = playT();
   S.sources.forEach((s, i) => {
     const p = ui.paths[s.id];
     const col = colorOf(i);
     const on = i === ui.sel;
+    const playing = activeAt(s, t, S.length);
     if (p && (s.motion !== "Static" || s.path)) {
       ctx.strokeStyle = col;
-      ctx.globalAlpha = on ? 0.9 : 0.38;
+      ctx.globalAlpha = (on ? 0.9 : 0.38) * (playing ? 1 : 0.4);
       ctx.lineWidth = on ? 2.5 : 1.5;
       ctx.setLineDash(on ? [] : [5, 5]);
       ctx.beginPath();
@@ -154,6 +161,7 @@ export function draw() {
       if (!s.path) {   // the centre marker means nothing for a keyframed path
         const [ax, ay] = toS(v, s.x, s.y);
         ctx.strokeStyle = col;
+        ctx.globalAlpha = playing ? 1 : 0.4;
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.arc(ax, ay, on ? 7 : 5, 0, Math.PI * 2);
@@ -162,28 +170,40 @@ export function draw() {
         ctx.moveTo(ax, ay - 4);
         ctx.lineTo(ax, ay + 4);
         ctx.stroke();
+        ctx.globalAlpha = 1;
       }
     }
     drawKeyframes(ctx, v, s, i);
     const [px, py] = toS(v, ...posAt(s, t));
-    const live = !ui.rendered || t >= s.start;
-    ctx.globalAlpha = live ? 1 : 0.4;
-    if (ui.rendered && !audio.paused && live) { ctx.shadowColor = col; ctx.shadowBlur = 18; }
-    ctx.fillStyle = col;
-    ctx.beginPath();
-    ctx.arc(px, py, on ? 12 : 10, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.shadowBlur = 0;
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = "#0c101c";
+    const rad = on ? 12 : 10;
+    if (playing) {
+      if (ui.rendered && !audio.paused) { ctx.shadowColor = col; ctx.shadowBlur = 18; }
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.arc(px, py, rad, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = "#0c101c";
+    } else {
+      ctx.globalAlpha = 0.45;                  // greyed out and see-through, with a ring to say whose it is
+      ctx.fillStyle = "#8d97b0";
+      ctx.beginPath();
+      ctx.arc(px, py, rad, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = "#0c101c";
+    }
     ctx.font = font("700 12px");
     ctx.textAlign = "center";
     ctx.fillText(String(i + 1), px, py + 0.5);
+    ctx.globalAlpha = 1;
     if (on) {
-      ctx.fillStyle = "#edf0f7";
+      ctx.fillStyle = playing ? "#edf0f7" : "rgba(237,240,247,.55)";
       ctx.textAlign = "left";
       ctx.font = font("600 12px");
-      ctx.fillText(s.name, px + 17, py);
+      ctx.fillText(playing ? s.name : `${s.name} (${s.enabled === false ? "off" : "not playing"})`, px + 17, py);
     }
   });
 

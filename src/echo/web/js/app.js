@@ -8,14 +8,18 @@ Module map:
   state.js     constants, shared state, helpers
   controls.js  status line, buttons, sliders, left/right panels, scene length
   scene.js     /api/scene, room map drawing and dragging
-  audio.js     rendering, playback, A/B, keyboard shortcuts
-  setup.js     add/remove sounds, setup screen, demos, dialog, uploads, navigation */
+  audio.js     rendering, playback, the shared playhead, A/B, keyboard shortcuts
+  timeline.js  the arrangement model: clips, cuts and overlaps (no DOM)
+  scheduler.js the arrangement editor under the map: when each sound plays, add / cut / remove clips
+  automation.js keyframe editor under the map (shares its place with the arrangement)
+  setup.js     add/remove/switch off sounds, setup screen, demos, dialog, uploads, navigation */
 
 import { $, S, G0, ui, PARAM_KEYS, freshState, setState, setG0 } from "./state.js";
 import { say, markDirty, syncLength, renderLeft, renderRight, updateButtons } from "./controls.js";
 import { fetchScene, requestDraw } from "./scene.js";
 import { doRender, togglePlay, resetAudio, updatePlayer } from "./audio.js";
 import { go, renderSetup, renderPresetCards, prefetchPreviews } from "./setup.js";
+import { setStart } from "./timeline.js";
 
 // NAVIGATION BUTTONS
 document.querySelectorAll("#steps button").forEach(b => b.addEventListener("click", () => {
@@ -38,7 +42,7 @@ $("#btn-reset").addEventListener("click", () => {
   S.reverb = { ...G0.reverb };
   S.delay = { ...G0.delay };
   S.master = G0.master;
-  S.sources.forEach(s => PARAM_KEYS.forEach(k => s[k] = s.def[k]));
+  S.sources.forEach(s => PARAM_KEYS.forEach(k => k === "start" ? setStart(s, s.def.start) : s[k] = s.def[k]));
   syncLength();
   renderLeft();
   renderRight();
@@ -70,6 +74,8 @@ $("#btn-start-over").addEventListener("click", e => {
   setG0(S);
   ui.built = false;
   ui.paths = {};
+  ui.schedule = null;
+  ui.cursor = 0;
   ui.sel = 0;
   syncLength();
   go(0);

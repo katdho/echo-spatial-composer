@@ -5,7 +5,9 @@ and the scene-length slider */
 import { $, h, S, G0, ui, colorOf, MOTIONS, PARAM_KEYS, HINT_DEFAULT, kindInfo } from "./state.js";
 import { fetchScene, requestDraw } from "./scene.js";
 import { renderLanes } from "./automation.js";
-import { openAdd, removeSource } from "./setup.js";
+import { renderSched } from "./scheduler.js";
+import { openAdd, removeSource, setEnabled } from "./setup.js";
+import { isOn, setStart, followLength } from "./timeline.js";
 
 /* ------------------------------------------------------------------ status + buttons */
 export function say(msg, kind = "") { const el = $("#status"); el.className = "status " + kind; el.textContent = msg; }
@@ -14,6 +16,7 @@ export function markDirty() { if (ui.rendered) ui.dirty = true; updateStatus(); 
 export function updateStatus() {
   if (ui.rendering) return;
   if (!S.sources.length) say("Add a sound to get started");
+  else if (!S.sources.some(isOn)) say("Every sound is switched off. Switch one on to render");
   else if (ui.rendered && ui.dirty) { 
     say(""); $("#status").replaceChildren(h("span", { 
         class: "dot" }), "Your scene has changed. Render again to hear the updates"); 
@@ -22,7 +25,7 @@ export function updateStatus() {
 
 export function updateButtons() {
   const b = $("#btn-render");
-  b.disabled = ui.rendering || !S.sources.length;
+  b.disabled = ui.rendering || !S.sources.some(isOn);
   b.textContent = ui.rendering ? "Rendering…" : ui.rendered ? "Render again" : "Render and play";
   $("#btn-build").disabled = !S.sources.length;
   const cur = ui.view === 0 ? 0 : ui.rendered ? 2 : 1;
@@ -101,6 +104,16 @@ export function onChange(rebuild = false) {
 }
 
 /* ------------------------------------------------------------------ source controls (left panel) */
+/* The on/off switch for one sound. Off keeps the sound, its settings and its clips, but it is not rendered
+   and it is greyed out on the map and the arrangement. Used here and in the arrangement's name column. */
+export function sourceSwitch(s, i) {
+  const input = h("input", { type: "checkbox", "aria-label": `${s.name} on or off` });
+  input.checked = isOn(s);
+  input.addEventListener("change", () => setEnabled(i, input.checked));
+  return h("label", { class: "switch sm", title: isOn(s) ? "Switch this sound off (keeps it and its settings)" : "Switch this sound back on" },
+    input, h("span"));
+}
+
 const motionLabel = m => (MOTIONS.find(x => x[0] === m) || [0, m])[1].split(" ")[0];
 
 export function renderLeft() {
@@ -108,9 +121,11 @@ export function renderLeft() {
   rail.replaceChildren();
   rail.style.setProperty("--c", colorOf(ui.sel));
   renderLanes();
+  renderSched();
   const list = h("ul", { class: "src-list" });
   S.sources.forEach((s, i) => {
-    list.append(h("li", { class: "src-item" + (i === ui.sel ? " sel" : ""), style: `--c:${colorOf(i)}` },
+    list.append(h("li", { class: "src-item" + (i === ui.sel ? " sel" : "") + (isOn(s) ? "" : " off"), style: `--c:${colorOf(i)}` },
+      sourceSwitch(s, i),
       h("button", { class: 
         "src-pick", onclick: () => { ui.sel = i; renderLeft(); requestDraw(); }, 
         "aria-pressed": i === ui.sel }, 
@@ -161,10 +176,11 @@ export function renderLeft() {
     mk({ key: "pass_time", label: "Pass Duration", min: 1, max: 30, step: 0.5, fmt: num(1, " s"), 
         hint: "How long the pass takes. A shorter pass is faster, so the pitch bend is stronger." 
     }));
-  moveRows.push(mk({ key: "start", label: "Start Time", min: 0, max: S.length, step: 0.5, fmt: num(1, " s"), 
-    hint: "When this sound starts, in seconds from the beginning." }));
+  moveRows.push(slider({ key: "start", label: "Start Time", min: 0, max: S.length, step: 0.5, fmt: num(1, " s"),
+    get: () => s.start, set: v => setStart(s, v), def: () => s.def.start,
+    hint: "When this sound starts, in seconds from the beginning. If it has several clips in the arrangement, this moves them all together." }));
   dim(moveRows, "this sound follows keyframes. Choose a Movement Pattern to replace them.", k => s.path && k !== "start");
-  rail.append(group("Movement", moveRows, () => PARAM_KEYS.slice(0, 7).forEach(k => s[k] = s.def[k])));
+  rail.append(group("Movement", moveRows, () => PARAM_KEYS.slice(0, 7).forEach(k => k === "start" ? setStart(s, s.def.start) : s[k] = s.def[k])));
 
 
   if (s.kind === "grains") {
@@ -281,6 +297,8 @@ export function syncLength() {
 }
 
 for (const id of ["len-setup", "len-studio"]) $("#" + id).addEventListener("input", e => { 
-    S.length = +e.target.value; 
+    const was = S.length;
+    S.length = +e.target.value;
+    followLength(S.sources, was, S.length);      // clips that ran to the end still do
     syncLength(); markDirty(); fetchScene(); requestDraw(); 
 });

@@ -17,6 +17,10 @@ Rendering signal flow:
 
 The engine automatically adds a tail to allow reverb and echoes to decay
 
+Scheduling (see schedule.py): a source plays from its `start` to the end of the scene unless it has
+`clips`, a list of (start, end, offset) in seconds. The engine lays each source along the scene by
+rendering a pq.Score of its clips, so a sound can enter, stop and re-enter.
+
 Automation (see automation.py): a source's `automation` dict can replace its
 gain_db, send and doppler with keyframe curves, and `Echo.automation` can replace
 the ping-pong delay_feedback. Curves are evaluated once per sample on scene time.
@@ -29,7 +33,7 @@ from pathlib import Path
 from typing import Callable, Optional, Union
 import numpy as np
 import pyquist as pq
-from . import automation, dsp
+from . import automation, dsp, schedule
 from .spatial import Propagation, Room, Static, propagate
 
 @dataclass
@@ -61,6 +65,8 @@ class Source:
     send: float = 0.3             # Amount sent to the shared reverb
     start: float = 0.0            # Playback start time, in seconds
     loop: bool = True
+    # When it is audible: [(start, end, offset), ...] in seconds. None: from `start` to the end.
+    clips: Optional[list] = None
     prop: Propagation = field(default_factory=Propagation)
     # Curves that replace gain_db / send / doppler: {"gain_db": Curve, ...}
     automation: dict = field(default_factory=dict)
@@ -156,8 +162,8 @@ class Echo:
         `seconds` specifies the main playback duration. An additional
         effect tail is included automatically unless explicitly provided
 
-        Each source is played according to its start time and looping
-        settings, then spatialized and added to the dry mix. Its reverb
+        Each source is played according to its clips (or its start time) and
+        looping settings, then spatialized and added to the dry mix. Its reverb
         send is accumulated separately. Shared delay and reverb effects
         are applied before the final stereo output is created.
 
@@ -174,22 +180,14 @@ class Echo:
         send_bus = np.zeros(N)
         fade = min(int(0.02 *fs), max(n_dur//4, 1))
 
-        for s in self.sources:
-            x = np.zeros(N)
-            start = int(s.start*fs)
-            n_play = max(n_dur-start, 0)
-            
-            if n_play > 0 and len(s.audio):
-                if s.loop:
-                    seg = np.resize(s.audio, n_play)
-                else:
-                    seg = np.pad(
-                        s.audio,
-                        (0, max(0, n_play-len(s.audio)))
-                    )[:n_play]
-                seg = seg.copy()
-                seg[-fade:] *= np.linspace(1.0, 0.0, fade)
-                x[start:start + n_play] = seg
+        # Every source's clips (the old start-to-end behaviour is one clip) go into one Score
+        sched = schedule.Schedule.build(
+            [dict(id=i, clips=schedule.clean_clips(s.clips, seconds, s.start))
+             for i, s in enumerate(self.sources)],
+            seconds)
+
+        for i, s in enumerate(self.sources):
+            x = sched.track_audio(i, s.audio, fs, N, n_dur, loop=s.loop, fade=fade)
 
             # Each of these is the source's fixed value, or one value per sample
             # if the parameter is automated.

@@ -6,6 +6,7 @@ import { say, markDirty, updateStatus, updateButtons, renderLeft, renderRight, s
 import { fetchScene, requestDraw, draw } from "./scene.js";
 import { updatePlayer, resetAudio } from "./audio.js";
 import { preview, stopPreview, previewButton, prefetch } from "./preview.js";
+import { isOn } from "./timeline.js";
 
 /* ------------------------------------------------------------------ sources */
 export function addSource(kind, over = {}, arg = "", name = "") {
@@ -24,6 +25,19 @@ export function removeSource(i) {
   renderSetupBar();
   renderLeft();
   fetchScene();
+}
+
+/* Switch a sound on or off without removing it: it keeps its settings and its clips, but it is not
+   rendered, and the map and the arrangement show it greyed out. */
+export function setEnabled(i, on) {
+  const s = S.sources[i];
+  if (!s) return;
+  s.enabled = on;
+  markDirty();
+  renderSetupBar();
+  renderLeft();
+  fetchScene();
+  requestDraw();
 }
 
 /* ------------------------------------------------------------------ navigation */
@@ -85,7 +99,7 @@ export function renderSetupBar() {
   const c = $("#chips");
   c.replaceChildren();
   if (!S.sources.length) c.append(h("span", { class: "empty", text: "No sounds yet. Click one above or open a demo." }));
-  S.sources.forEach((s, i) => c.append(h("span", { class: "chip", style: `--c:${colorOf(i)}` }, h("i"), s.name, h("button", { "aria-label": `Remove ${s.name}`, text: "✕", onclick: () => { removeSource(i); renderSetup(); } }))));
+  S.sources.forEach((s, i) => c.append(h("span", { class: "chip" + (isOn(s) ? "" : " off"), style: `--c:${colorOf(i)}`, title: isOn(s) ? "" : "Switched off in step 2" }, h("i"), s.name, h("button", { "aria-label": `Remove ${s.name}`, text: "✕", onclick: () => { removeSource(i); renderSetup(); } }))));
   $("#btn-build").disabled = !S.sources.length;
   $("#btn-preview").dataset.empty = S.sources.length ? "0" : "1";
   $("#btn-preview").disabled = !S.sources.length;
@@ -103,6 +117,8 @@ export function loadPreset(p) {
   ui.built = true;
   ui.sel = 0;
   ui.paths = {};
+  ui.schedule = null;
+  ui.cursor = 0;
   syncLength();
   go(1);
   say(`Loaded "${p.label}". Press Render and play, or drag sounds on the map first.`);

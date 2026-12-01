@@ -191,3 +191,43 @@ dialog .cards{grid-template-columns:1fr 1fr}
 .mini-status{flex-basis:100%;margin:0;font-size:.85rem;color:var(--muted)}
 .mini-status:empty{display:none}
 .mini-status.err{color:#ff8fab}
+
+/* ---------- arrangement / scheduler (js/scheduler.js) ---------- */
+.dock{border-top:1px solid var(--line);background:var(--panel);flex:none;display:flex;flex-direction:column;max-height:46vh;min-height:0;--c:var(--gold)}
+.dock-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 20px 0}
+.dock-tabs{display:flex;gap:4px}
+.dock-tab{background:none;border:1px solid var(--line);border-radius:999px;padding:3px 13px;color:var(--muted);font-size:13px}
+.dock-tab:hover{border-color:#43507a;color:var(--text)}
+.dock-tab.cur{background:var(--panel2);color:var(--text);border-color:var(--gold)}
+.sched-tools{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-left:auto}
+.sched-tools .btn{padding:3px 10px;font-size:12px}
+.sched-tools .snap{display:inline-flex;align-items:center;gap:6px;color:var(--muted);font-size:12px}
+.sched-tools .snap select{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:2px 4px;font-size:12px}
+.sched{display:flex;flex-direction:column;gap:4px;padding:8px 20px 8px;min-height:0}
+.sched-body{display:flex;overflow-y:auto;min-height:0;background:#0c101c;border-radius:8px;max-height:calc(46vh - 120px)}
+.sched-names{flex:none;width:172px;border-right:1px solid var(--line)}
+.sched-names-head{display:flex;align-items:flex-end;padding:0 10px 3px;color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.06em}
+.sched-name{display:flex;align-items:center;gap:8px;padding:0 6px 0 8px;border-top:1px solid rgba(44,54,82,.5)}
+.sched-name.sel{background:rgba(255,255,255,.04)}
+.sched-pick{flex:1;min-width:0;display:flex;align-items:center;gap:8px;background:none;border:0;padding:4px 0;text-align:left}
+.sched-pick i{width:10px;height:10px;border-radius:50%;background:var(--c);flex:none}
+.sched-pick b{font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sched-name.off .sched-pick b{color:var(--muted);text-decoration:line-through;text-decoration-color:rgba(153,164,189,.5)}
+.sched-name.off .sched-pick i{background:#8d97b0;opacity:.5}
+.sched-canvas{flex:1;min-width:0;display:block;touch-action:none;cursor:default;outline-offset:-2px}
+/* fixed heights: text that changes while you hover or drag must never move the bars under the pointer */
+.sched-help{color:var(--muted);font-size:12px;line-height:17px;height:34px;overflow:hidden}
+.sched-now{display:block;font-size:12px;line-height:17px;height:34px;overflow:hidden;color:var(--text)}
+.sched-now>span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sched-now .tog{color:var(--gold)}
+
+/* small on/off switch for a sound (left list and arrangement) */
+.switch.sm{width:28px;height:16px}
+.switch.sm span::after{left:2px;top:2px;width:12px;height:12px}
+.switch.sm input:checked+span::after{transform:translateX(12px)}
+.switch.sm input:checked+span{background:var(--c,var(--gold))}
+.src-item{padding-left:8px}
+.src-item.off .src-pick{opacity:.5}
+.src-item.off .src-pick b{text-decoration:line-through;text-decoration-color:rgba(153,164,189,.6)}
+.chip.off{opacity:.5}
+.chip.off i{background:#8d97b0}

@@ -37,7 +37,7 @@ _state: dict = {}
 STILL = dict(doppler=0, air=0.5)       # same propagation settings as composition.build_scene()
 GENTLE = dict(doppler=0, air=1.5)
 
-GROUP = "Instruments (one of each, pure sound)"
+GROUP = "Instruments"
 
 # One row per part of the piece. `stem` is composition.STEM_NAMES; `gain` is the
 # fixed level used when the part has no gain keyframes (see composition.GAIN_BARS).

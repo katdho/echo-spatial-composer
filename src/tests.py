@@ -928,6 +928,148 @@ def test_preset_expansion_matches_the_browser():
     assert src["radius"] == first["radius"] and src["doppler"] == 1           # its own value, then the base value
 
 
+def test_schedule_clips_and_score():
+    """clean_clips tidies what the browser sends; Schedule keeps musical and spatial events in one pq.Score
+    and says who plays when"""
+    from echo import schedule as sc
+    import pyquist as pq
+    assert sc.clean_clips(None, 10, 3) == [(3, 10, 0.0)]                      # no clips: start to end, as before
+    assert sc.clean_clips([], 10, 3) == [] and sc.clean_clips(None, 10, 12) == []
+    assert sc.clean_clips([{"start": 5, "end": 20}, {"start": "x", "end": 1}, [1, 2], {"start": 1.5, "end": 3}], 10) \
+        == [(1.0, 3.0, 0.0), (5.0, 10, 0.0)]                                  # bad rows dropped, overlap merged, clamped
+    assert sc.clean_clips([{"start": 0, "end": 2, "offset": 0}, {"start": 2, "end": 4, "offset": 2}], 10) == [(0.0, 4.0, 0.0)]
+    assert len(sc.clean_clips([{"start": 0, "end": 2, "offset": 0}, {"start": 2, "end": 4, "offset": 0}], 10)) == 2
+    assert sc.first_start({"start": 9, "clips": [{"start": 4, "end": 6}, {"start": 1, "end": 2}]}) == 1.0
+    assert sc.first_start({"start": 9}) == 9.0
+
+    tracks = [dict(id="a", clips=[(0, 6, 0.0)], spatial=sc.spatial_events("Orbit", 12, 0)),
+              dict(id="b", clips=[(4, 10, 0.0)], spatial=sc.spatial_events("Flyby", 12, 4, 5)),
+              dict(id="c", enabled=False, clips=[(0, 12, 0.0)])]
+    sch = sc.Schedule.build(tracks, 12)
+    assert isinstance(sch.score, pq.Score)
+    times = [e.time for e in sch.score]
+    assert times == sorted(times)
+    assert {e.kwargs["type"] for e in sch.score} == {"play", "move"}
+    assert sch.playing_at(1) == ["a"] and sch.playing_at(5) == ["a", "b"] and sch.playing_at(11) == []   # "c" is off
+    tg = sch.together()
+    assert tg == [dict(start=4, end=6, tracks=["a", "b"])]
+    assert len(sch.plays("c")) == 1 and len(sch.moves("b")) == 1
+    j = sch.to_json()
+    assert j["together"][0]["tracks"] == ["a", "b"] and any(k["enabled"] is False for _, k in j["events"])
+
+
+def test_engine_clips_silence_between_and_resume():
+    """A sound with clips is silent outside them, and a cut in two halves renders identically to the uncut sound"""
+    fs = 44100
+    tone = np.sin(2*np.pi*440*np.arange(fs*3)/fs)
+    def render(clips, start=0.0):
+        e = Echo(fs)
+        e.reverb = ReverbSettings(enabled=False)
+        e.add_source(tone, "t", motion=Static(0, 3), clips=clips, start=start)
+        return e.render(8.0, tail=0.0, normalize=False).samples
+    rms = lambda y, a, b: float(np.sqrt(np.mean(y[int(a*fs):int(b*fs)]**2)))
+    y = render([(1.0, 3.0, 0.0), (5.0, 7.0, 0.0)])
+    assert rms(y, 1.2, 2.8) > 0.01 and rms(y, 5.2, 6.8) > 0.01
+    assert rms(y, 0, 0.9) < 1e-6 and rms(y, 3.2, 4.8) < 1e-6 and rms(y, 7.2, 8) < 1e-6
+    # old behaviour: no clips = from start to the end
+    y0 = render(None, start=2.0)
+    assert rms(y0, 0, 1.9) < 1e-6 and rms(y0, 2.2, 7.9) > 0.01
+    # a cut (second half has offset = how far in it is) is the same sound as the uncut clip
+    whole = render([(1.0, 7.0, 0.0)])
+    cut = render([(1.0, 4.0, 0.0), (4.0, 7.0, 3.0)])                       # merged by clean_clips, as the browser sends them
+    assert np.allclose(whole[:int(6.9*fs)], cut[:int(6.9*fs)], atol=1e-4)
+    # a clip that resumes partway in starts at that point of the sound, not at its beginning
+    e = Echo(fs); e.reverb = ReverbSettings(enabled=False)
+    ramp = np.linspace(0.0, 1.0, fs*4)
+    e.add_source(ramp, "r", motion=Static(0, 3), loop=False, clips=[(0.0, 1.0, 2.0)])
+    r = e.render(2.0, tail=0.0, normalize=False).samples
+    e2 = Echo(fs); e2.reverb = ReverbSettings(enabled=False)
+    e2.add_source(ramp, "r", motion=Static(0, 3), loop=False, clips=[(0.0, 1.0, 0.0)])
+    r2 = e2.render(2.0, tail=0.0, normalize=False).samples
+    assert np.abs(r).max() > 1.5*np.abs(r2).max()                          # the later part of the ramp is louder
+
+
+def test_web_enabled_and_scene_schedule():
+    """A switched-off sound is not rendered but stays in the scene's schedule, flagged; /api/scene returns the Score"""
+    from echo import webui
+    st = webui.expand_preset([p for p in webui.PRESETS if p["id"] == "strings"][0])
+    st["length"] = 4
+    assert all(s["enabled"] is True for s in st["sources"])
+    e, _ = webui.build_echo(st)
+    assert len(e.sources) == 2
+    st["sources"][0]["enabled"] = False
+    e, _ = webui.build_echo(st)
+    assert len(e.sources) == 1
+    st["sources"][1]["clips"] = [{"start": 1, "end": 2, "offset": 0}]
+    sc = webui.scene_paths(st)
+    ids = {k["track"] for _, k in sc["schedule"]["events"]}
+    assert ids == {s["id"] for s in st["sources"]}
+    off = [k for _, k in sc["schedule"]["events"] if k["track"] == st["sources"][0]["id"]]
+    assert off and all(k["enabled"] is False for k in off)
+    assert any(k["type"] == "play" and (k["start"], k["end"]) == (1.0, 2.0) for _, k in sc["schedule"]["events"])
+    st["sources"][1]["enabled"] = False
+    try:
+        webui.render_samples(st, track_change=False)
+        assert False
+    except ValueError as err:
+        assert "switched off" in str(err)
+    # a fly-by starts when its sound first comes in
+    m = webui.build_motion({"motion": "Flyby", "radius": 5, "clips": [{"start": 6, "end": 9}, {"start": 3, "end": 4}]})
+    assert m.start == 3.0
+
+
+def test_timeline_js_matches_python():
+    """js/timeline.js (the browser's arrangement model) is run under node and checked against the server's rules"""
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+    from echo import webui, schedule as sc
+    node = shutil.which("node")
+    if node is None:
+        print("      (node not installed: skipped)")
+        return
+    js = (Path(webui.WEB_DIR) / "js" / "timeline.js").resolve()
+    prog = f"""
+    import * as T from {json.dumps(js.as_uri())};
+    const L = 12, out = {{}};
+    const s = {{ start: 2, enabled: true }};
+    out.implicit = T.clipsOf(s, L);
+    out.activeBefore = [T.activeAt(s, 1, L), T.activeAt(s, 2, L), T.activeAt(s, 11.9, L)];
+    T.ensureClips(s, L);
+    out.cut = T.cutAt(s, 0, 6, L); out.afterCut = JSON.parse(JSON.stringify(s.clips));
+    out.cutTooClose = T.cutAt(s, 0, 2.1, L);
+    T.moveClip(s, 1, 8, L); out.moved = JSON.parse(JSON.stringify(s.clips));      // clamped to the end of the scene
+    T.resizeClip(s, 1, "l", 7, L); out.trimmed = JSON.parse(JSON.stringify(s.clips));
+    T.removeClip(s, 0, L); out.start = s.start; out.removed = s.clips.length;
+    out.add = T.addClip(s, 0, L); out.added = JSON.parse(JSON.stringify(s.clips));
+    const off = {{ start: 0, enabled: false }};
+    out.offActive = T.activeAt(off, 3, L);
+    const a = {{ start: 0 }}, b = {{ start: 4, clips: [{{ start: 4, end: 9, offset: 0 }}] }}, c = {{ start: 0, enabled: false }};
+    out.overlaps = T.overlaps([a, b, c], L);
+    console.log(JSON.stringify(out));
+    """
+    r = subprocess.run([node, "--input-type=module", "-e", prog], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    o = json.loads(r.stdout)
+    assert o["implicit"] == [dict(start=2, end=12, offset=0)] and o["activeBefore"] == [False, True, True]
+    assert o["cut"] is True and o["cutTooClose"] is False
+    assert o["afterCut"] == [dict(start=2, end=6, offset=0), dict(start=6, end=12, offset=4)]
+    assert o["moved"][1] == dict(start=8, end=12, offset=4) or o["moved"][1]["end"] == 12            # clamped inside the scene
+    assert o["trimmed"][1]["offset"] >= 4                      # trimming the left edge moves where the sound starts from
+    assert o["offActive"] is False
+    assert o["overlaps"] == [dict(start=4, end=9, idx=[0, 1])]
+    # what the browser sends is what the server renders: the cut halves rejoin into one continuous sound
+    assert sc.clean_clips(o["afterCut"], 12) == [(2.0, 12.0, 0.0)]
+    # the arrangement the browser shows as playing together is the one the server's Score reports
+    st = webui.expand_preset([p for p in webui.PRESETS if p["id"] == "strings"][0])
+    st["length"] = 12
+    st["sources"][0]["clips"] = [dict(start=0, end=5, offset=0)]
+    st["sources"][1]["clips"] = [dict(start=3, end=9, offset=0)]
+    got = webui.scene_paths(st)["schedule"]["together"]
+    assert [(g["start"], g["end"]) for g in got] == [(3.0, 5.0)]
+
+
 def test_previews_prerender_and_route():
     """Previews render once to disk (16-bit WAV), are cached, cleaned up when stale, don't disturb the
     studio's "difference from last render", and are served with Range support"""

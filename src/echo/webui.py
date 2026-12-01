@@ -13,7 +13,8 @@ Run from src/ with:
 Endpoints:
     GET  /              Serve the control panel.
     GET  /api/catalog   Return available sounds and demo scenes.
-    POST /api/scene     Return source trajectories for the scene map.
+    POST /api/scene     Return source trajectories for the scene map, and the scene's
+                        schedule (a pq.Score of clips and movement, see schedule.py).
     POST /api/render    Render a scene and return stereo WAV audio.
     POST /api/upload    Upload an audio file.
     POST /api/probe     Check whether a sound can be loaded.
@@ -39,7 +40,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 import numpy as np
 import pyquist as pq
-from . import granular, mastering, previews, showcase, sources
+from . import granular, mastering, previews, schedule, showcase, sources
 from .automation import INTERPOLATIONS, PolarPath, Curve, KeyframePath
 from .engine import DelaySettings, Echo, ReverbSettings
 from .spatial import Flyby, Orbit, Oscillate, Propagation, Room, Spiral, Static
@@ -219,7 +220,7 @@ if showcase.available():
 
 # The browser's starting values (js/state.js: BASE, ROOM0, REVERB0, DELAY0). tests.py checks they match.
 BASE = dict(motion="Static", x=0, y=3, radius=4, speed=0.08, pass_time=6, start=0, gain=0, send=0.3,
-            doppler=1, rolloff=1, air=1, shadow=1)
+            doppler=1, rolloff=1, air=1, shadow=1, enabled=True)
 ROOM0 = dict(enabled=True, width=12, depth=10, absorption=0.35)
 REVERB0 = dict(enabled=True, kind="fdn", t60=2.5, damping=0.25, size=1, predelay=0.02, level_db=-6)
 DELAY0 = dict(enabled=False, time=0.375, feedback=0.45, level_db=-8)
@@ -378,10 +379,16 @@ def build_scene_automation(state: dict) -> dict:
     return {"delay_feedback": Curve(pts)} if pts else {}
 
 
+def _enabled(settings: dict) -> bool:
+    """Is this sound switched on? (Sounds without the field, from older saves, are on)"""
+    return settings.get("enabled", True) not in (False, 0, "false", "0")
+
+
 def build_motion(settings: dict):
     """Create a source trajectory from its browser settings
 
-    A `path` of [[t, x, y(, shape)], ...] keyframes overrides the movement pattern
+    A `path` of [[t, x, y(, shape)], ...] keyframes overrides the movement pattern.
+    A fly-by starts when the sound first enters (see schedule.first_start)
     """
     path = _points(settings.get("path"), [(-60, 60), (-60, 60)])
     if path:
@@ -411,7 +418,7 @@ def build_motion(settings: dict):
             x1=x + radius,
             y1=y,
             duration=_num(settings, "pass_time", 6, 0.5, 120),
-            start=_num(settings, "start", 0, 0, 90))
+            start=min(schedule.first_start(settings), 90.0))
     return Static(x, y)
 
 
@@ -444,17 +451,22 @@ def build_echo(state: dict) -> tuple[Echo, float]:
         level_db=_num(delay, "level_db", -8, -40, 12))
 
     engine.automation = build_scene_automation(state)
+    length = _num(state, "length", 16, 3, 90)
 
     for settings in state.get("sources", [])[:MAX_SOURCES]:
+        if not _enabled(settings):
+            continue                       # switched off: not built, not rendered, not kept in the mix
         kind = settings.get("kind", "")
         audio, _ = make_audio(kind, str(settings.get("arg", "")), settings)
+        entrance = min(schedule.first_start(settings), 90.0)
         engine.add_source(
             audio,
             name=str(settings.get("name", kind))[:60],
             motion=build_motion(settings),
             gain_db=_num(settings, "gain", 0, -40, 12),
             send=_num(settings, "send", 0.3, 0, 1),
-            start=_num(settings, "start", 0, 0, 90),
+            start=entrance,
+            clips=schedule.clean_clips(settings.get("clips"), length, entrance),
             loop=KIND_BY_ID.get(kind, {}).get("loop", True),
             automation=build_source_automation(settings),
             prop=Propagation(
@@ -467,8 +479,28 @@ def build_echo(state: dict) -> tuple[Echo, float]:
     return engine, length
 
 
+def scene_schedule(state: dict) -> schedule.Schedule:
+    """The scene's composition schedule: one pq.Score with every sound's clips (musical events)
+    and movement (spatial events). Switched-off sounds are in it too, marked so, so the browser
+    can draw them greyed out; they never count as playing"""
+    length = _num(state, "length", 16, 3, 90)
+    tracks = []
+    for i, settings in enumerate(state.get("sources", [])[:MAX_SOURCES]):
+        entrance = min(schedule.first_start(settings), 90.0)
+        path = _points(settings.get("path"), [(-60, 60), (-60, 60)])
+        tracks.append(dict(
+            id=str(settings.get("id", i)),
+            enabled=_enabled(settings),
+            clips=schedule.clean_clips(settings.get("clips"), length, entrance),
+            spatial=schedule.spatial_events(
+                str(settings.get("motion", "Static")), length, entrance,
+                pass_time=_num(settings, "pass_time", 6, 0.5, 120), path=path)))
+    return schedule.Schedule.build(tracks, length)
+
+
 def scene_paths(state: dict) -> dict:
-    """Sample each source trajectory for display on the browser's scene map."""
+    """Sample each source trajectory for display on the browser's scene map, plus the scene's
+    schedule (see scene_schedule) for its timeline."""
     length = _num(state, "length", 16, 3, 90)
     num_samples = int(min(1800, max(300, length*25)))
     times = np.linspace(0, length, num_samples)
@@ -480,7 +512,7 @@ def scene_paths(state: dict) -> dict:
         paths[source_id] = {
             "x": np.round(x, 3).tolist(),
             "y": np.round(y, 3).tolist()}
-    return {"length": length, "paths": paths}
+    return {"length": length, "paths": paths, "schedule": scene_schedule(state).to_json()}
 
 
 _render_lock = threading.Lock()
@@ -507,6 +539,8 @@ def render_samples(state: dict, track_change: bool = True):
         start_time = time.time()
         engine, length = build_echo(state)
         if not engine.sources:
+            if state.get("sources"):
+                raise ValueError("Every sound is switched off. Switch one on to render")
             raise ValueError("Add at least one sound first")
         if state.get("master"):
             # same final polish as composition.py: soft clip, 9 kHz low-pass, fades, -1 dBFS

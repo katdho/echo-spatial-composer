@@ -101,10 +101,27 @@ Interface behavior is defined in js/ (entry point: js/app.js) -->
       <canvas id="map" aria-label="Top-down map of the room. Drag a sound to move it."></canvas>
     </div>
 
-    <section class="lanes" id="lanes" aria-label="Automation: change settings over time" hidden>
-      <div class="lane-bar" id="lane-bar"></div>
-      <canvas class="lane-canvas" id="lane-canvas" tabindex="0" aria-label="Automation graph. Click to add a point, drag to move it, double-click to delete it."></canvas>
-      <p class="lane-help" id="lane-help"></p>
+    <!-- Under the map: the arrangement (when each sound plays) or automation (settings over time) -->
+    <section class="dock" id="dock" aria-label="Timeline">
+      <div class="dock-bar">
+        <div class="dock-tabs" id="dock-tabs" role="group" aria-label="Timeline view"></div>
+        <div class="sched-tools" id="sched-tools"></div>
+      </div>
+
+      <div class="sched" id="sched">
+        <div class="sched-body" id="sched-body">
+          <div class="sched-names" id="sched-names"></div>
+          <canvas class="sched-canvas" id="sched-canvas" tabindex="0" aria-label="Arrangement: when each sound plays. Drag a bar to move it, drag its ends to trim it, click above the bars to place the playhead."></canvas>
+        </div>
+        <p class="sched-help" id="sched-help"></p>
+        <p class="sched-now" id="sched-now"></p>
+      </div>
+
+      <section class="lanes" id="lanes" aria-label="Automation: change settings over time" hidden>
+        <div class="lane-bar" id="lane-bar"></div>
+        <canvas class="lane-canvas" id="lane-canvas" tabindex="0" aria-label="Automation graph. Click to add a point, drag to move it, double-click to delete it."></canvas>
+        <p class="lane-help" id="lane-help"></p>
+      </section>
     </section>
 
     <p class="hint" id="hint"></p>

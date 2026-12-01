@@ -82,3 +82,5 @@ Your composition and visual will be played in class during Week 14. We would als
 I give permission for my _composition and visual_ to be posted on the course website after the concert [Y/n]: Yes
 
 I would like my composition to be attributed in the concert program to the following name (e.g., your real name, an artist moniker, or "Anonymous"): Katia Ho
+
+tar -a -c -f src2.zip --exclude="src/renders" --exclude="src/previews" --exclude="*/__pycache__" src

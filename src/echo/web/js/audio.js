@@ -3,6 +3,7 @@ A/B comparison with the previous render, and keyboard shortcuts */
 
 import { $, S, ui, payload } from "./state.js";
 import { say, updateButtons } from "./controls.js";
+import { isOn } from "./timeline.js";
 import { requestDraw } from "./scene.js";
 
 // AUDIO ELEMENT
@@ -19,6 +20,17 @@ function loop() {
 }
 
 export const togglePlay = () => audio.paused ? audio.play() : audio.pause();
+
+// THE PLAYHEAD: the audio's position once rendered, otherwise a time you set on the arrangement.
+// The room map and the arrangement both read it, so they always show the same moment.
+export const headTime = () => ui.rendered ? audio.currentTime : ui.cursor;
+
+export function seek(t) {
+  ui.cursor = Math.max(0, t);
+  if (ui.rendered) audio.currentTime = Math.min(ui.cursor, audio.duration || ui.cursor);
+  updatePlayer();
+  requestDraw();
+}
 
 // Stop playback and forget both renders (Start over; when loading a demo)
 export function resetAudio() {
@@ -56,7 +68,7 @@ export function updatePlayer() {
 
 // RENDER
 export async function doRender() {
-  if (ui.rendering || !S.sources.length) return;
+  if (ui.rendering || !S.sources.some(isOn)) return;
   ui.rendering = true;
   updateButtons();
   audio.pause();

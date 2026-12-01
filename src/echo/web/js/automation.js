@@ -105,10 +105,13 @@ function helpFor() {
 
 const setHelp = t => { $("#lane-help").textContent = t; };
 
+// The automation editor shares its place under the map with the arrangement (scheduler.js)
+const lanesOpen = () => ui.dock === "auto" && !!src();
+
 export function renderLanes() {
   const box = $("#lanes"), s = src();
-  box.hidden = !s;
-  if (!s) return;
+  box.hidden = !lanesOpen();
+  if (box.hidden) return;
   box.style.setProperty("--c", cur === "delay_feedback" ? GOLD : colorOf(ui.sel));
   const l = laneDef(), r = rowsOf(l), si = shapeIdx(l);
 
@@ -452,10 +455,10 @@ cv.addEventListener("keydown", e => {
 });
 window.addEventListener("resize", requestDraw);
 
-export const scrubTime = () => (cur === "path" && src() && src().path ? editT : null);
+export const scrubTime = () => (lanesOpen() && cur === "path" && src() && src().path ? editT : null);
 
 export function drawKeyframes(ctx, v, s, i) {
-  if (cur !== "path" || s !== src() || !s.path) return;
+  if (!lanesOpen() || cur !== "path" || s !== src() || !s.path) return;
   const col = colorOf(i);
   s.path.forEach((p, k) => {
     const [x, y] = toS(v, p[1], p[2]);
@@ -486,7 +489,7 @@ const mapPtr = e => { const b = map.getBoundingClientRect(); return [e.clientX -
 
 map.addEventListener("pointerdown", e => {
   const s = src();
-  if (ui.view !== 1 || cur !== "path" || !s || !s.path) return;
+  if (ui.view !== 1 || !lanesOpen() || cur !== "path" || !s || !s.path) return;
   const [sx, sy] = mapPtr(e);
   const v = computeView(map.clientWidth, map.clientHeight);
 

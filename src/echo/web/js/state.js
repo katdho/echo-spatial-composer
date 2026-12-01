@@ -5,7 +5,7 @@ because an importing module can read but not reassign another module's variables
 
 /* ------------------------------------------------------------------ constants */
 export const COLORS = ["#5eead4", "#ff8fab", "#a78bfa", "#7cc4ff", "#fdba74", "#d9f99d", "#f0abfc", "#fde68a"];
-export const BASE = { motion: "Static", x: 0, y: 3, radius: 4, speed: 0.08, pass_time: 6, start: 0, gain: 0, send: 0.3, doppler: 1, rolloff: 1, air: 1, shadow: 1 };
+export const BASE = { motion: "Static", x: 0, y: 3, radius: 4, speed: 0.08, pass_time: 6, start: 0, gain: 0, send: 0.3, doppler: 1, rolloff: 1, air: 1, shadow: 1, enabled: true };
 export const ROOM0 = { enabled: true, width: 12, depth: 10, absorption: 0.35 };
 export const REVERB0 = { enabled: true, kind: "fdn", t60: 2.5, damping: 0.25, size: 1, predelay: 0.02, level_db: -6 };
 export const DELAY0 = { enabled: false, time: 0.375, feedback: 0.45, level_db: -8 };
@@ -34,7 +34,10 @@ export const ui = {
   showingPrev: false,
   dirty: false,
   rendering: false,
-  built: false           // has the studio been opened yet?
+  built: false,          // has the studio been opened yet?
+  cursor: 0,             // playhead time (s) before anything is rendered; once it is, the audio element holds it
+  dock: "arrange",       // which editor is open under the map: "arrange" (the scheduler) or "auto" (automation)
+  schedule: null         // the server's view of the scene (a pq.Score of clips and movement), from /api/scene
 };
 
 /* ------------------------------------------------------------------ helpers */
