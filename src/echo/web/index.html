@@ -11,7 +11,7 @@ Interface behavior is defined in js/ (entry point: js/app.js) -->
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>ECHO: spatial audio instrument</title>
+  <title>ECHO: spatial composer</title>
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/js/app.js"></script>
 </head>
@@ -20,7 +20,7 @@ Interface behavior is defined in js/ (entry point: js/app.js) -->
 <header class="top">
   <div class="brand">
     <span class="wordmark">echo</span>
-    <span class="tag">spatial audio instrument</span>
+    <span class="tag">spatial composer</span>
   </div>
 
   <ol class="steps" id="steps">
@@ -128,6 +128,11 @@ Interface behavior is defined in js/ (entry point: js/app.js) -->
 
     <div class="transport">
       <button class="btn primary big" id="btn-render">Render and play</button>
+
+      <label class="live" title="After your first render, every change is rendered in the background and swapped in while you listen. Turn off to render only when you press the button.">
+        <span class="switch"><input type="checkbox" id="live" checked aria-label="Live update"><span></span></span>
+        Live update
+      </label>
 
       <div class="player">
         <button class="play" id="btn-play" disabled aria-label="Play">
